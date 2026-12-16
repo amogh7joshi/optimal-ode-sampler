@@ -14,6 +14,7 @@ carries objective = "mse" (val_cost_start / val_cost are val MSEs). --model sit_
 Tableau path only: --afs (analytical first step: nfe network calls on nfe + 1 steps), --features (MMD feature network, bank
 data/training/<model>/bank_<f>.pt from scripts/make_feature_bank.py), --objective lpips / lpips_mmd (paired LPIPS, GS loss),
 --checkpoints K1,K2,... (also write the running average at those steps to <out>_step<K>.json). --batch: training batch size.
+--noise THETA0 (tableau path): also learn fresh-noise angles theta from THETA0 (src/tableau.py; stochastic sampler, theta saved).
 Both paths: --features (dino, vgg16, ssl_r18, inception, clip), --objective energy (energy distance to the bank) / feat_paired
 (paired squared feature distance to the teacher sample), --target data (bank of real ImageNet-train images, scripts/make_data_bank.py).
 """
@@ -43,6 +44,7 @@ if __name__ == "__main__":
     ap.add_argument("--relax", default="", help="comma list of conventions freed from the S2 tableau (src/relaxations.py): levels, consistency, x0_scale")
     ap.add_argument("--features", default="dino", help="feature network of the mmd / energy / feat_paired objectives: dino (default), vgg16, ssl_r18, inception, clip")
     ap.add_argument("--target", choices=shooting.TARGETS, default="reference", help="bank: reference (teacher samples, default) or data (real images)")
+    ap.add_argument("--noise", type=float, help="tableau path: learn fresh-noise angles theta from this initial value (radians)")
     ap.add_argument("--checkpoints", default="", help="comma-separated steps at which to also save the running average (tableau and space paths)")
     budget = ap.add_mutually_exclusive_group()
     budget.add_argument("--minutes", type=float, help="wall-clock budget instead of steps (legacy; not for paper runs)")
@@ -71,10 +73,10 @@ if __name__ == "__main__":
                                                   afs=args.afs, features=args.features, objective=args.objective, batch=backbone.train_batch)
         assert args.target == "reference", "--target data: --space path only"
         a, B, summary = shooting.learn(backbone, args.nfe, args.seed, args.minutes, args.steps, args.objective, args.afs, args.features,
-                                       checkpoints, save_at)
+                                       checkpoints, save_at, args.noise)
         tableau.save(args.out, a, B, model=args.model, **summary)
     else:
-        assert not (args.afs or args.objective.startswith("lpips")), "tableau path only"
+        assert not (args.afs or args.objective.startswith("lpips") or args.noise is not None), "tableau path only"
         save_at = lambda step, point: control_spaces.save(f"{stem}_step{step}.json", point, model=args.model, nfe=args.nfe, seed=args.seed, steps=step)  # noqa: E731
         point, summary = shooting.learn_space(backbone, args.nfe, args.seed, args.space, args.minutes, args.steps, args.fixed_endpoint,
                                               args.endpoint, args.objective, args.features, args.target, checkpoints, save_at)
