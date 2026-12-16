@@ -47,6 +47,7 @@ import functools
 import importlib
 import json
 import math
+import os
 import pickle
 import sys
 import tempfile
@@ -55,6 +56,7 @@ from pathlib import Path
 from typing import Callable
 
 import torch
+import torch.utils.checkpoint
 import yaml
 
 import backbones
@@ -412,7 +414,10 @@ class GS(Official):
                 self.labels = condition
 
             def forward(self, x, t, cond=None):
-                return self.model(x / self.s(t), self.sigma(t), self.labels)
+                args = (x / self.s(t), self.sigma(t), self.labels)
+                if os.environ.get("LB_CHECKPOINT") == "1":  # opt-in: recompute the network in backward (large latent models at GAS's batch size)
+                    return torch.utils.checkpoint.checkpoint(self.model, *args, use_reentrant=False)
+                return self.model(*args)
 
         config = ConfigDict(dict(type="EDM", path=None, t_eps=t_eps, conditional=bool(self.label_dim), guidance_scale=None))
         return Adapter(config, Ranged(model), self.device)
