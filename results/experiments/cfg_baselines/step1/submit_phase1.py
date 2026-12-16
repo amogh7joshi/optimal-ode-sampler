@@ -17,7 +17,7 @@ for c in cells():
         out = HERE / "scores" / f"{c['name']}_10k_g{g}.json"
         cmds.append(f"[ -s {out} ] || {PY} scripts/evaluate.py --model {c['model']} {c['args']} --noise val --count 10000 --no-dino --guidance {g} --out {out}")
     log = HERE / "logs" / f"p1_{c['name']}.log"
-    script = "set -e; export HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONPATH=third_party/pot:$PYTHONPATH; " + "; ".join(cmds)
+    script = "set -e; export HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONPATH=third_party/pot; " + "; ".join(cmds)
     cmd = ["sbatch", "--parsable", "-A", "fheide", "--gres=gpu:1", "--cpus-per-task=8", "--mem=20G", "-t", str(minutes), "-J", f"s1_{c['name']}"[:60],
            f"--output={log}", f"--error={log}", f"--chdir={ROOT}", "--wrap", script]
     if dry:

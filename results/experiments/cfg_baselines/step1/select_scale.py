@@ -1,6 +1,6 @@
 """Phase 2: pick, per (model, method, nfe), the scale with the lowest FID-10k (mean over seeds; one seed exists for every cell),
 write curves.csv + selected_scales.json, and (--submit) one FID-50k + FD-DINOv2 job per cell at the selected scale.
-After the 50k jobs: python select.py --collect  -> selected.csv (FID-50k mean +- SE over seeds, FD-DINOv2, n seeds).
+After the 50k jobs: python select_scale.py --collect  -> selected.csv (FID-50k mean +- SE over seeds, FD-DINOv2, n seeds).
 Run from the repo root with PYTHONPATH=results/experiments/cfg_baselines/step1 (or from this folder's parent).
 """
 import csv
@@ -61,7 +61,7 @@ def main() -> None:
             minutes = math.ceil((336 + 136 * n) * f * 1.5 / 60) + 5
             o = HERE / "scores" / f"{c['name']}_50k.json"
             log = HERE / "logs" / f"p2_{c['name']}.log"
-            script = f"set -e; export HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONPATH=third_party/pot:$PYTHONPATH; [ -s {o} ] || {PY} scripts/evaluate.py --model {c['model']} {c['args']} --guidance {g} --out {o}"
+            script = f"set -e; export HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONPATH=third_party/pot; [ -s {o} ] || {PY} scripts/evaluate.py --model {c['model']} {c['args']} --guidance {g} --out {o}"
             cmd = ["sbatch", "--parsable", "-A", "fheide", "--gres=gpu:1", "--cpus-per-task=8", "--mem=20G", "-t", str(minutes), "-J", f"s1b_{c['name']}"[:60],
                    f"--output={log}", f"--error={log}", f"--chdir={ROOT}", "--wrap", script]
             jobs[c["name"]] = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
