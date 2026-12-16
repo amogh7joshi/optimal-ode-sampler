@@ -1,0 +1,148 @@
+"""Streaming image metrics on the GPU: FID, sFID, IS, precision / recall and FD-DINOv2. No features are written to disk."""
+import math
+import sys
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch_fidelity.feature_extractor_inceptionv3 import FeatureExtractorInceptionV3
+
+import backbones
+from objective import DINO_REPO, MEAN, STD
+
+POT = backbones.THIRD_PARTY / "pot"
+
+
+class Moments:
+    """Running mean and covariance."""
+
+    def __init__(self, dim: int):
+        self.n = 0
+        self.total = torch.zeros(dim, dtype=torch.float64, device="cuda")
+        self.outer = torch.zeros(dim, dim, dtype=torch.float64, device="cuda")
+
+    def update(self, f: torch.Tensor) -> None:
+        f = f.double()
+        self.n += len(f)
+        self.total += f.sum(0)
+        self.outer += f.T @ f
+
+    def stats(self) -> tuple[torch.Tensor, torch.Tensor]:
+        mean = self.total / self.n
+        return mean, (self.outer - self.n * torch.outer(mean, mean)) / (self.n - 1)
+
+
+def frechet(mean: torch.Tensor, cov: torch.Tensor, ref_mean: np.ndarray, ref_cov: np.ndarray) -> float:
+    ref_mean, ref_cov = (torch.as_tensor(v, dtype=torch.float64, device="cuda") for v in (ref_mean, ref_cov))
+    w, v = torch.linalg.eigh(ref_cov)
+    root = (v * w.clamp_min(0).sqrt()) @ v.T
+    cross = torch.linalg.eigvalsh(root @ cov @ root).clamp_min(0).sqrt().sum()
+    return float((mean - ref_mean).square().sum() + cov.trace() + ref_cov.trace() - 2 * cross)
+
+
+def squared_distances(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Rounded to fp16 after each operation like the ADM evaluator, whose ties shift precision / recall by 0.001."""
+    p, q = x.half().float(), y.half().float()
+    d = (p.square().sum(1).half()[:, None] - 2 * (p @ q.T).half()) + q.square().sum(1).half()[None]
+    return d.clamp_min(0).float() if d.isfinite().all() else torch.cdist(x, y).square()
+
+
+def precision_recall(ref: torch.Tensor, gen: torch.Tensor, k: int = 3, chunk: int = 10000) -> tuple[float, float]:
+    """Share of each set inside the other's k-nearest-neighbour manifold (ADM protocol)."""
+    def radii(x: torch.Tensor) -> torch.Tensor:
+        rows = (torch.cat([squared_distances(p, q) for q in x.split(chunk)], 1) for p in x.split(chunk))
+        return torch.cat([r.topk(k + 1, largest=False).values[:, -1] for r in rows])
+
+    ref_radii, gen_radii = radii(ref), radii(gen)
+    inside, covered = 0, torch.zeros(len(ref), dtype=torch.bool, device="cuda")
+    for part, r in zip(gen.split(chunk), gen_radii.split(chunk)):
+        d = squared_distances(part, ref)
+        inside += int((d <= ref_radii).any(1).sum())
+        covered |= (d <= r[:, None]).any(0)
+    return inside / len(gen), float(covered.double().mean())
+
+
+class ImageScorer:
+    """Feed uint8 NCHW batches with update(), read all metrics with result(). References live in data/references/<dataset>."""
+
+    def __init__(self, backbone: backbones.ImageBackbone, dino: bool = True):
+        self.folder = backbone.references
+        self.adm = (self.folder / "fid_features.npy").exists()  # ImageNet 256 uses the full ADM protocol
+        self.net = FeatureExtractorInceptionV3("inception-v3-compat", ["2048", "logits_unbiased"]).cuda().eval()
+        self.net.Mixed_6d.branch1x1.register_forward_hook(self.keep_spatial)
+        self.pool, self.spatial, self.dino = Moments(2048), Moments(2023), Moments(1024) if dino else None
+        self.features, self.probs, self.tap = [], [], None
+        if dino:
+            self.dino_net = torch.hub.load(DINO_REPO, "dinov2_vitl14", source="local").cuda().eval().requires_grad_(False)
+            self.mean, self.std = (torch.tensor(v, device="cuda").view(1, 3, 1, 1) for v in (MEAN, STD))
+
+    def keep_spatial(self, module: torch.nn.Module, args: tuple, out: torch.Tensor) -> None:
+        self.tap = out[:, :7].permute(0, 2, 3, 1).flatten(1)
+
+    @torch.no_grad()
+    def update(self, images: torch.Tensor) -> None:
+        pool, logits = self.net(images)
+        self.pool.update(pool)
+        if self.adm:
+            self.spatial.update(self.tap)
+            self.features.append(pool.float())
+            self.probs.append(logits.softmax(1).double())
+        if self.dino:
+            for part in images.split(64):
+                x = F.interpolate(part.float(), size=(224, 224), mode="bicubic", antialias=True) / 255
+                self.dino.update(self.dino_net((x - self.mean) / self.std))
+
+    def result(self) -> dict[str, float]:
+        ref = np.load(self.folder / "fid.npz")
+        out = dict(n=self.pool.n, fid=frechet(*self.pool.stats(), ref["mu"], ref["sigma"]))
+        if self.adm:
+            p = torch.cat(self.probs).split(5000)
+            out["sfid"] = frechet(*self.spatial.stats(), ref["mu_s"], ref["sigma_s"])
+            out["inception_score"] = float(np.mean([(q * (q.log() - q.mean(0).log())).sum(1).mean().exp().item() for q in p]))
+            known = torch.from_numpy(np.load(self.folder / "fid_features.npy")).cuda()
+            out["precision"], out["recall"] = precision_recall(known, torch.cat(self.features))
+        if self.dino:
+            ref = np.load(self.folder / "dino.npz")
+            out["fd_dinov2"] = frechet(*self.dino.stats(), ref["mu"], ref["sigma"])
+        return out
+
+
+def exact_w2(x: np.ndarray, y: np.ndarray) -> float:
+    """Exact W2 between two empirical measures (POT earth mover, float64)."""
+    sys.path.insert(0, str(POT))
+    import ot
+
+    cost = ot.dist(np.asarray(x, np.float64), np.asarray(y, np.float64))
+    return float(np.sqrt(ot.emd2([], [], cost, numItermax=10**9)))
+
+
+def sliced_w2(x: torch.Tensor, y: torch.Tensor, projections: int = 1000, seed: int = 0) -> float:
+    """Sliced W2 over random directions in the plane, for equal-size sets."""
+    theta = torch.rand(projections, generator=torch.Generator().manual_seed(seed)) * math.pi
+    P = torch.stack([theta.cos(), theta.sin()], 1).double()
+    px, py = (torch.sort(torch.as_tensor(v).double() @ P.T, 0)[0] for v in (x, y))
+    return float(((px - py) ** 2).mean().sqrt())
+
+
+class PointScorer:
+    """Feed 2-D points with update(), read exact and sliced W2 with result(). References: data/references/toy_<dataset>/data.pt."""
+
+    exact_n = 10000
+
+    def __init__(self, backbone: backbones.Backbone):
+        self.ref, self.points = torch.load(backbone.references / "data.pt"), []
+
+    def update(self, points: torch.Tensor) -> None:
+        self.points.append(points.double().cpu())
+
+    def result(self) -> dict[str, float]:
+        """W2 of the first 10k samples to `exact`, sliced W2 of all samples to `sliced`, and the data-vs-data floors."""
+        x = torch.cat(self.points)
+        n = min(len(x), len(self.ref["sliced"]))
+        return dict(
+            n=len(x),
+            w2=exact_w2(x[: self.exact_n], self.ref["exact"]),
+            sw2=sliced_w2(x[:n], self.ref["sliced"][:n]),
+            floor_w2=exact_w2(self.ref["exact"], self.ref["floor_exact"]),
+            floor_sw2=sliced_w2(self.ref["sliced"], self.ref["floor_sliced"]),
+        )

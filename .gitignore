@@ -1,0 +1,26 @@
+# Code-only repository. Results, data and anything holding numbers from runs stay local (not versioned).
+# Whitelist: ignore everything, then re-include directories (for traversal) and code files.
+*
+!*/
+!*.py
+!*.sh
+!*.sbatch
+!/.gitignore
+!/CLAUDE.md
+# Documentation that describes code (no run results)
+!/docs/CONVENTIONS.md
+!/docs/GLOSSARY.md
+!/docs/naming.md
+!/docs/control_spaces_math.md
+
+# Never versioned, even if they contain code files
+/third_party/
+/data/
+**/vendor/
+**/__pycache__/
+.claude/
+# Local registries with result values and paths (kept local by design)
+/docs/REGISTRY.csv
+/docs/REGISTRY.md
+/docs/NAME_MAP.csv
+/results/ARCHIVE_README.md

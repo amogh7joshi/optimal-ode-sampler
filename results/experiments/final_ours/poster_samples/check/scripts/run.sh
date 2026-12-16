@@ -1,0 +1,4 @@
+cd /scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments && export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+/scratch/gpfs/FHEIDE/AJOSHI/.conda/envs/worldflow/bin/python -I -u final_ours/poster_samples/check/scripts/check_edm2.py
+export PYTHONPATH=/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/sit_xl2/scripts:/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/sit_xl2/bench/scripts:/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/sit_xl2/final_ours/scripts:/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/sit_xl2/adm_eval/scripts:/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/flowdcn/scripts:
+/scratch/gpfs/FHEIDE/AJOSHI/.conda/envs/worldflow/bin/python -I -u final_ours/poster_samples/check/scripts/check_sit.py

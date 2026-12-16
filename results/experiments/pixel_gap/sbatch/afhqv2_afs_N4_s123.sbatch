@@ -1,0 +1,13 @@
+#!/bin/bash
+#SBATCH -A fheide
+#SBATCH --nice=0
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=8G
+#SBATCH -t 01:40:00
+#SBATCH -J pg_afhqv2_afs_N4_s123
+#SBATCH --output=/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/pixel_gap/logs/afhqv2_afs_N4_s123.log
+#SBATCH --error=/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/pixel_gap/logs/afhqv2_afs_N4_s123.log
+set -e; cd /scratch/gpfs/FHEIDE/AJOSHI/.claude/worktrees/pixel-gap/oc; PY=/scratch/gpfs/FHEIDE/AJOSHI/.conda/envs/worldflow/bin/python
+[ -f /scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/pixel_gap/controls/afhqv2_afs_N4_s123.json ] || $PY scripts/train.py --model afhqv2 --nfe 4 --seed 123 --steps 5800 --afs  --out /scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/pixel_gap/controls/afhqv2_afs_N4_s123.json
+$PY scripts/evaluate.py --model afhqv2 --control /scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/pixel_gap/controls/afhqv2_afs_N4_s123.json --out /scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/pixel_gap/scores/afhqv2_afs_N4_s123_50k.json
