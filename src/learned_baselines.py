@@ -58,6 +58,14 @@ import torch
 import yaml
 
 import backbones
+try:
+    from provenance import stamp
+except ImportError:  # imported without src/ on sys.path: load the sibling file directly
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("provenance", __import__("pathlib").Path(__file__).with_name("provenance.py"))
+    _prov = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_prov)
+    stamp = _prov.stamp
 import shooting
 import tableau
 from backbones import Backbone
@@ -699,4 +707,4 @@ def save(path: Path, control: dict) -> None:
         tableau.save(path, **control)
         return
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    Path(path).write_text(json.dumps(control, indent=1))
+    Path(path).write_text(json.dumps(stamp(control), indent=1))

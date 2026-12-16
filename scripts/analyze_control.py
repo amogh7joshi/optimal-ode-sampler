@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import analysis
+from provenance import stamp
 import backbones
 
 if __name__ == "__main__":
@@ -40,5 +41,5 @@ if __name__ == "__main__":
                   **analysis.analyze(backbone, saved, args.n, args.n_fd, args.chunk, args.split, args.endpoint_n))
     result["total_seconds"] = round(time.time() - start)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(result, indent=1))
+    Path(args.out).write_text(json.dumps(stamp(result), indent=1))
     print(json.dumps({k: result[k] for k in ("model", "control", "guidance", "train_guidance", "space", "heldout", "total_seconds")}))

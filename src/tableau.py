@@ -15,6 +15,15 @@ import numpy as np
 import torch
 from torch.utils.checkpoint import checkpoint
 
+try:
+    from provenance import stamp
+except ImportError:  # imported without src/ on sys.path: load the sibling file directly
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("provenance", __import__("pathlib").Path(__file__).with_name("provenance.py"))
+    _prov = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_prov)
+    stamp = _prov.stamp
+
 
 class Tableau:
     """Trainable (a, B) pair."""
@@ -95,7 +104,7 @@ def save(path: str | Path, a: torch.Tensor, B: torch.Tensor, s: torch.Tensor | N
     """Write a control JSON; the evaluation levels s are stored only when given."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     levels = {} if s is None else dict(s=s.tolist())
-    Path(path).write_text(json.dumps(dict(meta, a=a.tolist(), B=B.tolist(), **levels), indent=1))
+    Path(path).write_text(json.dumps(stamp(dict(meta, a=a.tolist(), B=B.tolist(), **levels)), indent=1))
 
 
 def load(path: str | Path, device: str = "cuda") -> tuple[torch.Tensor, torch.Tensor, dict]:

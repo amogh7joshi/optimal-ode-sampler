@@ -29,6 +29,14 @@ import numpy as np
 import torch
 
 import tableau
+try:
+    from provenance import stamp
+except ImportError:  # imported without src/ on sys.path: load the sibling file directly
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("provenance", __import__("pathlib").Path(__file__).with_name("provenance.py"))
+    _prov = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_prov)
+    stamp = _prov.stamp
 import velocity_form as vform
 from velocity_form import DenoiserForm, VelocityForm, flow_time, level
 
@@ -305,7 +313,7 @@ def save(path: str | Path, point: Space, **meta) -> None:
                velocity_form=dict(alpha=vf.alpha.tolist(), W=vf.W.tolist(), t=vf.t.tolist(), tau=None if vf.tau is None else vf.tau.tolist()),
                denoiser_form=dict(a=df.a.tolist(), B=df.B.tolist(), s=None if df.s is None else df.s.tolist(), end=None if df.end is None else float(df.end)))
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    Path(path).write_text(json.dumps(out, indent=1))
+    Path(path).write_text(json.dumps(stamp(out), indent=1))
 
 
 def restore(saved: dict, dtype=torch.float32, device="cpu") -> Space:

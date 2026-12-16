@@ -26,6 +26,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import backbones
 import endpoint
+from provenance import stamp
 
 LABEL_SEED, CLASSES = 20261215, 1000  # --labels random: torch.randint(1000, (count,), generator=manual_seed(LABEL_SEED))
 STATE = ("pool", "spatial", "dino", "features", "probs", "points")  # per-set statistics of the Scorers (metrics.py)
@@ -100,7 +101,7 @@ def main(model: str, sigmas: list[float], count: int, noise: str, dino: bool, ou
     tf32 = dict(matmul=torch.backends.cuda.matmul.allow_tf32, cudnn=torch.backends.cudnn.allow_tf32)
     result = dict(model=model, reference=endpoint.reference_solver(bb), tf32=tf32, noise=noise, seeds=seeds, **({} if labels == "default" else dict(labels=f"random uniform over {CLASSES} classes, seed {LABEL_SEED}")), count=count, rows=rows, seconds=round(time.time() - start))
     Path(out).mkdir(parents=True, exist_ok=True)
-    (Path(out) / "results.json").write_text(json.dumps(result, indent=1))
+    (Path(out) / "results.json").write_text(json.dumps(stamp(result), indent=1))
 
 
 if __name__ == "__main__":

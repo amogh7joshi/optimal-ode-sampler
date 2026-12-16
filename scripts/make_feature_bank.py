@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 import backbones  # noqa: E402
 import objective  # noqa: E402
+from provenance import stamp  # noqa: E402
 
 REFS = dict(cifar10="results/experiments/edm_cifar/refs/bank.pt", ffhq="results/experiments/edm_ffhq_afhq/refs/ffhq/bank.pt",
             afhqv2="results/experiments/edm_ffhq_afhq/refs/afhqv2/bank.pt")
@@ -45,7 +46,7 @@ def main_latent(args):
     best = min(diffs, key=diffs.get)
     out = ROOT / "data" / "training" / args.model / f"bank_{args.features}.pt"
     meta = dict(model=args.model, features=args.features, source=src, decode=best, n=len(ref), dino_bank_max_abs_diff=diffs[best], all_decodes=diffs)
-    out.with_suffix(".json").write_text(json.dumps(meta, indent=1))
+    out.with_suffix(".json").write_text(json.dumps(stamp(meta), indent=1))
     if diffs[best] > 1e-3:
         sys.exit("bank latents do not reproduce bank.pt")
     bank = feats(objective.FEATURES[args.features](), bb, ref, DECODES[best])
@@ -70,7 +71,7 @@ if __name__ == "__main__":
     print(f"provenance: DINOv2 of {REFS[args.model]} vs {bank_path}: max abs diff {diff:.2e}", flush=True)
     out = ROOT / "data" / "training" / args.model / f"bank_{args.features}.pt"
     meta = dict(model=args.model, features=args.features, source=REFS[args.model], n=len(ref), dino_bank_max_abs_diff=diff)
-    out.with_suffix(".json").write_text(json.dumps(meta, indent=1))
+    out.with_suffix(".json").write_text(json.dumps(stamp(meta), indent=1))
     if diff > 1e-3:
         sys.exit("bank images do not reproduce bank.pt")
     bank = feats(objective.FEATURES[args.features](), bb, ref)

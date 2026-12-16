@@ -78,5 +78,5 @@ if __name__ == "__main__":
     meta = dict(model=args.model, resolution=size, crop_protocol=PROTOCOL, seed=args.seed, n=len(sel),
                 dims={f: int(torch.cat(banks[f]).shape[1]) for f in banks}, seconds=round(time.time() - t0),
                 images=[dict(path=p, cls=c) for p, c in sel])
-    (out / "bank_data.json").write_text(json.dumps(meta, indent=1))
+    (out / "bank_data.json").write_text(json.dumps(__import__("provenance").stamp(meta), indent=1))
     print("done", meta["dims"], meta["seconds"], "s")

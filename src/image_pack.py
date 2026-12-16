@@ -8,6 +8,15 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image
 
+try:
+    from provenance import stamp
+except ImportError:  # imported without src/ on sys.path: load the sibling file directly
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("provenance", __import__("pathlib").Path(__file__).with_name("provenance.py"))
+    _prov = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_prov)
+    stamp = _prov.stamp
+
 
 def encode(img):
     b = io.BytesIO()
@@ -27,7 +36,7 @@ def pack(path, imgs, manifest, workers=8, verify=True):
             raise ValueError('lossless check failed')
     tmp = f'{path}.tmp'
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_STORED) as z:
-        z.writestr('manifest.json', json.dumps(dict(manifest, n=len(imgs), shape=list(imgs[0].shape)), indent=1))
+        z.writestr('manifest.json', json.dumps(stamp(dict(manifest, n=len(imgs), shape=list(imgs[0].shape))), indent=1))
         for i, b in enumerate(blobs):
             z.writestr(f'{i:06d}.webp', b)
     os.replace(tmp, path)

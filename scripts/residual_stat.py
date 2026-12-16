@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(1, str(ROOT / "scripts"))  # for evaluate.py; src stays first (residual_stat = src/residual_stat.py)
 import backbones
+from provenance import stamp
 import baselines
 import control_spaces
 import endpoint
@@ -158,7 +159,7 @@ def write(out: Path, rows: list[dict], meta: dict) -> None:
         w = csv.DictWriter(fh, COLUMNS)
         w.writeheader()
         w.writerows(rows)
-    (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    (out / "meta.json").write_text(json.dumps(stamp(meta), indent=1))
 
 
 def main(model: str, n: int, draws: int, sigmas: list[float], out: str, resamples: int = RESAMPLES, only: list[str] | None = None) -> None:

@@ -31,3 +31,4 @@ Optimal-control learned few-step samplers for frozen diffusion / flow models.
 - Never save raw Inception / DINO features; keep scores and small statistics.
 - Image sets that must persist are packed losslessly with `src/image_pack.py`. Anything reproducible from control + seed is not kept.
 - One-off cleanup scripts are not kept.
+- Naming, provenance (`provenance.stamp` in every results writer), registry and glossary rules: docs/CONVENTIONS.md; terms: docs/GLOSSARY.md. Git holds code only; results stay local (.gitignore).

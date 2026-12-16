@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "third_party" / "torchcfm-vendor"))  # vendored torchdiffeq 0.2.5 (the historical teacher)
 import backbones  # noqa: E402
+from provenance import stamp  # noqa: E402
 from objective import Features  # noqa: E402
 from torchdiffeq import odeint  # noqa: E402
 
@@ -135,11 +136,11 @@ def main():
             if a.compare:
                 diffs[s] = diff_report(a.compare, s, ref)
         meta["splits"][s] = dict(n=2000 if s == "bank" else SPLITS[s][1], nfe_per_batch=nfe, mean_nfe_per_batch=sum(nfe) / len(nfe), seconds=round(time.time() - t0))
-        meta_path.write_text(json.dumps(meta, indent=1))
+        meta_path.write_text(json.dumps(stamp(meta), indent=1))
         print(f"done {s} guidance {a.guidance} nfe/batch {sum(nfe) / len(nfe):.1f} {time.time() - t0:.0f}s", flush=True)
     if a.compare:
-        (out / "compare.json").write_text(json.dumps(dict(against=a.compare, refs=diffs), indent=1))
-    meta_path.write_text(json.dumps(meta, indent=1))
+        (out / "compare.json").write_text(json.dumps(stamp(dict(against=a.compare, refs=diffs)), indent=1))
+    meta_path.write_text(json.dumps(stamp(meta), indent=1))
 
 
 if __name__ == "__main__":

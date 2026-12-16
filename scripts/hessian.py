@@ -21,6 +21,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import backbones  # noqa: E402
 import hessian as hs  # noqa: E402
+from provenance import stamp  # noqa: E402
 
 
 def auto_cost(saved: dict, model: str) -> str:
@@ -47,7 +48,7 @@ def scaled(a, res, systems, own, bb, cost, out, log, t0):
             log(f"{k} r={r:g}: {fit['evaluations']} J evals, even residual {fit['even_residual_rel']:.3g}, rms sample change {fit['rms_sample_change']['mean']:.3g}, "
                 f"inertia {summ['inertia']} cond raw {summ['cond_raw']:.3g} jacobi {summ['cond_jacobi']:.3g}")
             res["wall_s"] = time.time() - t0
-            out.write_text(json.dumps(res, indent=1))
+            out.write_text(json.dumps(stamp(res), indent=1))
     log("done")
 
 
@@ -105,7 +106,7 @@ def main():
             res["J_by_system"] = {k: ob.value(c.p().cuda()) for k, c in systems.items()}
             res["T2_norms"] = {k: float(d[1].norm()) for k, d in derivs.items()}
             res["wall_s"] = time.time() - t0
-            out.write_text(json.dumps(res, indent=1))
+            out.write_text(json.dumps(stamp(res), indent=1))
             log(json.dumps(res))
             return
         ob = hs.Objective(bb, own.n, own.a0, cost=cost, split=a.split, n=a.n, chunk=a.chunk)
@@ -143,9 +144,9 @@ def main():
             res["coords"][k] = summ
             log(f"{k} {c.name}: inertia {summ['inertia']} cond raw {summ['cond_raw']:.3g} jacobi {summ['cond_jacobi']:.3g} "
                 f"|g|/J {summ['grad_rel_J']:.3g} newton len {summ['newton']['length']:.3g} pred dec/J {summ['newton']['predicted_decrease_rel_J']:.3g}")
-            out.write_text(json.dumps(res, indent=1))
+            out.write_text(json.dumps(stamp(res), indent=1))
     res["wall_s"] = time.time() - t0
-    out.write_text(json.dumps(res, indent=1))
+    out.write_text(json.dumps(stamp(res), indent=1))
     log("done")
 
 

@@ -28,6 +28,7 @@ import image_pack
 import learned_baselines
 import tableau
 import velocity_form
+from provenance import stamp
 from shooting import generate
 
 
@@ -67,7 +68,7 @@ def main(model: str, control: str | None, solver: str | None, nfe: int | None, c
         trained = json.loads(Path(control).read_text()).get("model") if control else None
         result.update(guidance=backbone.guidance, train_guidance=backbones.nominal_guidance(trained), train_model=trained)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
-    Path(out).write_text(json.dumps(result, indent=1))
+    Path(out).write_text(json.dumps(stamp(result), indent=1))
     if pack:
         image_pack.pack(pack, torch.cat(kept).numpy(), result)
     print(json.dumps(result))

@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import backbones
+from provenance import stamp
 import endpoint
 
 if __name__ == "__main__":
@@ -36,5 +37,5 @@ if __name__ == "__main__":
     result = dict(model=args.model, control=args.control, **endpoint.sensitivity(backbones.load(args.model), saved, args.n, args.chunk, steps, args.split, args.batch_size))
     result["seconds"] = round(time.time() - start)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(result, indent=1))
+    Path(args.out).write_text(json.dumps(stamp(result), indent=1))
     print(json.dumps({k: v for k, v in result.items() if k not in ("dJ_da", "dJ_dB_N_row")}))

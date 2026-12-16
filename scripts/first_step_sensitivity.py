@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 import backbones  # noqa: E402
 import tableau  # noqa: E402
+from provenance import stamp  # noqa: E402
 
 
 def sampler(bb, a, B, lam):
@@ -65,5 +66,5 @@ if __name__ == "__main__":
     out = dict(model=args.model, control=args.control, n=len(noise), J=float(J), dJ_dlam=float(lam.grad.detach()), dlogJ_dlam=float(lam.grad.detach()) / float(J),
                central_difference=fd, J_lam0_afs=cost_at(bb, cost, bank, a, B, noise, 0.0))
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(out, indent=1))
+    Path(args.out).write_text(json.dumps(stamp(out), indent=1))
     print(json.dumps(out))
