@@ -275,13 +275,13 @@ for _, r in cg.iterrows():
     feeds = ('Experiments / Classifier-free guidance / ' + ('table D (S3 and S4)' if sp != 'S2' else ('tables A and B (own-CFG cells)' if own else 'table C (transfer)')))
     if sp != 'S2':
         feeds = 'Experiments / Control spaces S1-S4 and Classifier-free guidance table D'
-    dr = D0.get(('cfg_summary.csv', f'{r.cfg}|{int(r.nfe)}|{r.objective}|{r.endpoint}|eval{r.eval_cfg}'))
+    dr = D0.get(('cfg_summary.csv', f'{r.cfg}|{int(r.nfe)}|{r.objective}|{r.endpoint}|eval{r.eval_cfg}')) if sp == 'S2' else None  # the D0 key has no space: S3/S4 must not take S2 files
     ob = 'mmd' if r.objective == 'mmd' else 'mse'
     if dr is not None:
         cf, rf = d0files(dr, 'control_files'), d0files(dr, 'score_files')
     else:
         cf = exj(f'cfg_ablation/controls/*g{r.cfg}_N{int(r.nfe)}_{ob}_{sp}_s*.json') if sp != 'S2' else exj(f'cfg_ablation/controls/g{r.cfg}_N{int(r.nfe)}_{ob}_{r.endpoint}_s*.json')
-        rf = S(r.source)
+        rf = exj(f'cfg_ablation/scores/g{r.cfg}_N{int(r.nfe)}_{ob}_{sp}_s*_at{r.eval_cfg}.json') if sp != 'S2' else S(r.source)
     base = dict(claim='unknown', feeds=feeds, model=MODEL['sit'], nfe=int(r.nfe), cost=COSTW[ob], control_space=SPACE[sp],
                 endpoint=f'{r.endpoint}' + (' (1e-5)' if r.endpoint == 'fixed' else ''), cfg=f'trained at guidance {r.cfg}, evaluated at guidance {r.eval_cfg}',
                 seeds=f'{int(r.n_seeds)} calibration seeds (123, 124, 125)', control_files=cf, results_files=rf, internal_names=S(r.key), status='canonical',
@@ -315,7 +315,7 @@ for _, r in rf_.iterrows():
 # ================================================================ 7. cost / feature ablation
 CURTAG[0]='cost_feature_ablation/tracker_summary.csv'
 cf_ = rd('results/experiments/cost_feature_ablation/tracker_summary.csv')
-CFF = 'Experiments / cost-and-feature ablation (card not present in the docs/tracker HTML snapshot)'
+CFF = 'Experiments / Cost class and feature space'
 for _, r in cf_.iterrows():
     m = r.model
     if r.part == 'ref':
@@ -351,7 +351,7 @@ for _, r in cf_.iterrows():
 
 # ================================================================ 8. pixel gap
 CURTAG[0]='pixel_gap/* (tracker_summary, tracker_sensitivity, pixel_table, objective_resolution, d2_rerun_curve, overnight, overnight_d1)'
-PG = 'Experiments / pixel-model gap (card not present in the docs/tracker HTML snapshot)'
+PG = 'Pixel-space models / Pixel-space gap to GAS and GS'
 pg = rd('results/experiments/pixel_gap/tracker_summary.csv')
 PGM = {'GAS': 'gas', 'GS': 'gs', 'iPNDM_AFS': 'ipndm_afs', 'ours_FINAL': 'ours'}
 for _, r in pg.iterrows():
