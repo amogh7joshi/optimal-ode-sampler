@@ -36,7 +36,7 @@ def across_var(x: torch.Tensor) -> torch.Tensor:
 @torch.no_grad()
 def decompose(backbone, a: torch.Tensor, B: torch.Tensor, noise, label, ref, batch: int) -> dict:
     n = len(noise)
-    S = torch.empty(noise.shape, dtype=torch.float64, device="cpu")
+    S = torch.empty(noise.shape, dtype=torch.float64, device=noise.device)  # stats and bootstrap on the GPU (fp64)
     for i in range(0, n, batch):
         z, y = noise[i:i + batch], label[i:i + batch]
         outs = []
@@ -46,10 +46,10 @@ def decompose(backbone, a: torch.Tensor, B: torch.Tensor, noise, label, ref, bat
                 u = u + B[k, j].float() * d
             outs.append(backbone.denoise(u, a[k].float(), y))
         s = sum(B[-1, j] * d.double() for j, d in enumerate(outs))
-        S[i:i + batch] = s.cpu()
+        S[i:i + batch] = s
     aN = float(a[-1])
     c = 1 / (1 + aN) if isinstance(backbone, backbones.LatentFlow) else 1.0
-    z, r = noise.double().cpu(), ref.double().cpu()
+    z, r = noise.double(), ref.double()
     S = c * S
     x = S + c * aN * z
     flat = lambda v: v.flatten(1)  # noqa: E731
@@ -63,9 +63,9 @@ def decompose(backbone, a: torch.Tensor, B: torch.Tensor, noise, label, ref, bat
         return dict(var_ref=float(vr), var_S=float(vs), var_x=float(across_var(xi)), var_noise_term=float(across_var(c * aN * zi)),
                     cross_term=float(2 * c * aN * cov), missing=float(vr - vs))
 
-    full = stats(torch.arange(n))
+    full = stats(torch.arange(n, device=S.device))
     g = torch.Generator().manual_seed(0)
-    boot = [stats(torch.randint(n, (n,), generator=g))["missing"] for _ in range(BOOT)]
+    boot = [stats(torch.randint(n, (n,), generator=g).to(S.device))["missing"] for _ in range(BOOT)]
     se = float(torch.tensor(boot).std())
     end = (c * aN) ** 2
     return dict(full, a_N=aN, scale_c=c, endpoint=end, ratio=full["missing"] / end, se_missing=se, se_ratio=se / end,
@@ -90,7 +90,7 @@ def main():
                 if not rows:  # once: the decomposition's samples equal the sampler's own (velocity_form) samples
                     import analysis
                     vf = analysis.detached(analysis.as_point(saved, backbone.device).velocity())
-                    ref8 = analysis.samples(backbone, vf, data["noise"][:8], data["label"][:8]).double().cpu()
+                    ref8 = analysis.samples(backbone, vf, data["noise"][:8], data["label"][:8]).double()
                     chk = decompose(backbone, a, B, data["noise"][:8], data["label"][:8], ref8.to(backbone.device), 8)
                     print("check paired_mse vs own samples (should be ~0):", chk["paired_mse"], flush=True)
                 res = decompose(backbone, a, B, data["noise"][:N], data["label"][:N], data["ref"][:N], backbone.sample_batch)
