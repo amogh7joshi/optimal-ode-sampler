@@ -40,8 +40,8 @@ ARMS = [  # (space, cost, control template, 50k score template)
 def psnr(backbone, x: torch.Tensor, ref: torch.Tensor) -> dict:
     lat = (x.double() - ref.double()).flatten(1).square().mean(1)
     pix = []
-    for i in range(0, len(x), backbone.sample_batch):
-        a, b = (backbone.pixels(v[i:i + backbone.sample_batch]).double() for v in (x, ref))
+    for i in range(0, len(x), 25):  # VAE batch of 25 fits a 24 GB L4
+        a, b = (backbone.pixels(v[i:i + 25]).double() for v in (x, ref))
         pix.append((a - b).flatten(1).square().mean(1))
     pix = torch.cat(pix)
     return dict(pixel_psnr=float((10 * torch.log10(255 ** 2 / pix)).mean()), latent_psnr=float((-10 * torch.log10(lat)).mean()),

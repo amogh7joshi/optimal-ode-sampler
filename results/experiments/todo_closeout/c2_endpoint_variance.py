@@ -44,8 +44,8 @@ def decompose(backbone, a: torch.Tensor, B: torch.Tensor, noise, label, ref, bat
             u = a[k].float() * z
             for j, d in enumerate(outs):
                 u = u + B[k, j].float() * d
-            outs.append(backbone.denoise(u, a[k].float(), y).double())
-        s = sum(B[-1, j] * d for j, d in enumerate(outs))
+            outs.append(backbone.denoise(u, a[k].float(), y))
+        s = sum(B[-1, j] * d.double() for j, d in enumerate(outs))
         S[i:i + batch] = s.cpu()
     aN = float(a[-1])
     c = 1 / (1 + aN) if isinstance(backbone, backbones.LatentFlow) else 1.0

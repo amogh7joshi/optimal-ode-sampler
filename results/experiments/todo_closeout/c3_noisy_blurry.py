@@ -29,7 +29,7 @@ MAIN = Path("/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler")
 CTL = MAIN / "results/experiments/cfg_ablation/controls"
 OUT = MAIN / "results/experiments/todo_closeout"
 ARMS = dict(mse_free="paired MSE, free endpoint", mse_fixed="paired MSE, fixed endpoint", mmd_free="MMD, free endpoint")
-SEEDS, N, SHOW = (123, 124, 125), 1000, 16
+SEEDS, N, SHOW, DECODE = (123, 124, 125), 1000, 16, 25  # DECODE: VAE batch (fits a 24 GB L4)
 
 
 def radial(power: torch.Tensor, count: int) -> np.ndarray:
@@ -48,10 +48,10 @@ def measure(backbone, x: torch.Tensor, noise: torch.Tensor, ref: torch.Tensor) -
         return dict(mean=float(c.mean()), sd=float(c.std()))
 
     img, lat = analysis.Spectrum(), analysis.Spectrum()
-    for i in range(0, len(x), backbone.sample_batch):
-        p = backbone.pixels(x[i:i + backbone.sample_batch]).double()
+    for i in range(0, len(x), DECODE):
+        p = backbone.pixels(x[i:i + DECODE]).double()
         img.add(0.299 * p[:, 0] + 0.587 * p[:, 1] + 0.114 * p[:, 2])
-        lat.add(x[i:i + backbone.sample_batch])
+        lat.add(x[i:i + DECODE])
     ri, rl = radial(img.power, img.count), radial(lat.power, lat.count)
     size = img.power.shape[-1]
     return dict(corr_z=corr(x, noise), corr_resid_z=corr(x - ref, noise), paired_mse=float((x.double() - ref.double()).square().mean()),
