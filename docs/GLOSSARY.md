@@ -63,6 +63,9 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | energy distance (`energy`, A2 of cost study) | Unbiased energy distance on DINOv2 features, unpaired | `src/objective.py`, `src/shooting.py`, `exp/cost_feature_ablation` | yes |
 | paired DINOv2 (`feat_paired`, A3) | Squared distance between DINOv2 features of our sample and the teacher sample from the same noise | `src/shooting.py`, `exp/cost_feature_ablation` | yes |
 | paired latent MSE (`mse`, A4) | Mean squared error in latent space to the teacher sample from the same noise | `scripts/train.py --objective mse`, `exp/cfg_ablation` | yes |
+| BNS loss (`log_mse`, run-name cost `bnsloss`) | The paired loss of BNS (Shaul et al. 2024, Eq. 13): mean over samples of log(per-sample MSE to the teacher sample), i.e. minus PSNR up to constants | `src/shooting.py`, `scripts/train.py --objective log_mse`, `exp/todo_closeout` | yes |
+| BNS family | The general non-stationary update x_{k+1} = a_k x_0 + sum_j b_kj u_j with free times: our S4 (not the published BNS algorithm or its preconditioning) | `src/control_spaces.py`, `exp/todo_closeout` | yes |
+| `todo_closeout` items C1-C6 (`c1_orth` ... `c6_pixel`) | User-numbered checks that close open TODOs without new methods; each feeds one tracker dataset of the same name | `exp/todo_closeout` | yes |
 | `lpips` | Paired perceptual loss (the GS loss) | `src/objective.py` (`PairedLpips`), `exp/pixel_gap` | yes |
 | `lpips_mmd` / `lpipsmmd` | LPIPS plus DINOv2 MMD | `src/shooting.py`, `exp/pixel_gap` | yes |
 | `mse_mmd` | MSE plus lambda x MMD | `exp/edm_cifar`, `exp/sit_xl2` | archive |

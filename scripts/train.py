@@ -36,7 +36,7 @@ if __name__ == "__main__":
     ap.add_argument("--space", choices=control_spaces.SPACES, help="control space; default: the original tableau path")
     ap.add_argument("--fixed-endpoint", action="store_true", help="S1: the historical fixed terminal level (regression); S2: a_N held at --endpoint")
     ap.add_argument("--endpoint", type=float, help="S2 --fixed-endpoint: the terminal level sigma_N (default the backbone's a_end)")
-    ap.add_argument("--objective", choices=shooting.OBJECTIVES, default="mmd", help="terminal objective: mmd (default) or mse (paired, to the teacher sample)")
+    ap.add_argument("--objective", choices=shooting.OBJECTIVES, default="mmd", help="terminal objective (src/shooting.py): mmd (default), mse, log_mse (BNS), energy, feat_paired, lpips, lpips_mmd")
     ap.add_argument("--batch", type=int, help="training batch size (default per backbone)")
     ap.add_argument("--afs", action="store_true", help="analytical first step (tableau path)")
     ap.add_argument("--features", default="dino", help="feature network of the mmd / energy / feat_paired objectives: dino (default), vgg16, ssl_r18, inception, clip")

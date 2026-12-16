@@ -10,6 +10,8 @@ features (mmd terms): the cost's feature network (objective.FEATURES; default di
 energy = unbiased energy distance (objective.energy) on the same features against the same bank; feat_paired = paired squared
 feature distance |phi(sample) - phi(ref)|^2 to the teacher sample of the same noise (mean over samples; the teacher features are
 computed once, before the clock starts, and their time is reported as ref_feature_seconds).
+log_mse = the BNS paired loss (Shaul et al. 2024, Eq. 13): mean over samples of log(mean over elements of (sample - ref)^2), i.e.
+minus PSNR up to constants, to the teacher sample of the same noise; not divided by its start value (a log is scale free).
 target (bank terms): reference (default) = the teacher bank; data = real ImageNet-train images, bank_data.pt / bank_<name>_data.pt
 from scripts/make_data_bank.py.
 """
@@ -23,7 +25,7 @@ import tableau
 from backbones import Backbone
 
 LR_GRID, LR_WEIGHTS, EMA_DECAY = 0.05, 0.02, 0.95
-OBJECTIVES = ("mmd", "mse", "lpips", "lpips_mmd", "energy", "feat_paired")
+OBJECTIVES = ("mmd", "mse", "lpips", "lpips_mmd", "energy", "feat_paired", "log_mse")
 TARGETS = ("reference", "data")
 
 
@@ -69,6 +71,19 @@ def split_mse(backbone: Backbone, sample, data: dict) -> float:
     labels = [None] * len(noise) if data["label"] is None else data["label"].split(backbone.sample_batch)
     total = sum(float((sample(z, y).double() - r.double()).square().sum()) for z, y, r in zip(noise, labels, refs))
     return total / data["ref"].numel()
+
+
+def log_mse(x: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
+    """Per-sample log of the mean squared error over elements [n] (the BNS loss before the mean over samples)."""
+    return (x - ref).flatten(1).square().mean(1).log()
+
+
+@torch.no_grad()
+def split_log_mse(backbone: Backbone, sample, data: dict) -> float:
+    """BNS loss of a whole split for any sampler sample(z, y): mean over samples of log MSE, in fp64."""
+    noise, refs = data["noise"].split(backbone.sample_batch), data["ref"].split(backbone.sample_batch)
+    labels = [None] * len(noise) if data["label"] is None else data["label"].split(backbone.sample_batch)
+    return sum(float(log_mse(sample(z, y).double(), r.double()).sum()) for z, y, r in zip(noise, labels, refs)) / len(data["ref"])
 
 
 def learn(backbone: Backbone, nfe: int, seed: int, minutes: float | None = None, steps: int | None = None,
@@ -130,6 +145,7 @@ def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample
         ref_feats, val_ref_feats = (objective.features(backbone, d["ref"].to(backbone.device)) for d in (data, val))
     ref_seconds = time.time() - ref_seconds
     values = dict(mmd=lambda: split_cost(backbone, objective, bank, sample, val), mse=lambda: split_mse(backbone, sample, val),
+                  log_mse=lambda: split_log_mse(backbone, sample, val),
                   lpips=lambda: split_lpips(backbone, perceptual, sample, val),
                   energy=lambda: split_cost(backbone, objective, bank, sample, val, energy_stat()),
                   feat_paired=lambda: split_feat_paired(backbone, objective, sample, val, val_ref_feats))
@@ -143,6 +159,8 @@ def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample
         x = sample(data["noise"][idx], label, grad=True)
         if terminal == "mse":
             loss = F.mse_loss(x, data["ref"][idx]) / abs(first)
+        elif terminal == "log_mse":
+            loss = log_mse(x, data["ref"][idx]).mean()
         elif terminal == "mmd":
             loss = objective.mmd(objective.features(backbone, x, grad=True), bank) / abs(first)
         elif terminal == "energy":
