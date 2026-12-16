@@ -28,9 +28,11 @@ TARGETS = ("reference", "data")
 
 
 def generate(backbone: Backbone, a: torch.Tensor, B: torch.Tensor, z: torch.Tensor, y: torch.Tensor | None, grad: bool = False,
-             s: torch.Tensor | None = None, afs: bool = False) -> torch.Tensor:
-    """Samples of the tableau (a, B), evaluated at levels s (default a), from unit noise z; afs: analytical first stage."""
-    return backbone.sample_from(tableau.rollout(lambda u, l: backbone.denoise(u, l, y), z, a, B, grad, s, afs), a[-1])
+             s: torch.Tensor | None = None, afs: bool = False, theta: torch.Tensor | None = None, fresh=None) -> torch.Tensor:
+    """Samples of the tableau (a, B), evaluated at levels s (default a), from unit noise z; afs: analytical first stage.
+    theta: fresh-noise angles (tableau module doc), the noise drawn by fresh(z, N) (default tableau.fresh_noise: a function of z)."""
+    xi = None if theta is None else (fresh or tableau.fresh_noise)(z, len(theta))
+    return backbone.sample_from(tableau.rollout(lambda u, l: backbone.denoise(u, l, y), z, a, B, grad, s, afs, theta, xi), a[-1])
 
 
 @torch.no_grad()
@@ -73,19 +75,30 @@ def split_mse(backbone: Backbone, sample, data: dict) -> float:
 
 def learn(backbone: Backbone, nfe: int, seed: int, minutes: float | None = None, steps: int | None = None,
           objective: str = "mmd", afs: bool = False, features: str = "dino", checkpoint_steps: tuple = (),
-          on_checkpoint=None) -> tuple[torch.Tensor, torch.Tensor, dict]:
+          on_checkpoint=None, noise: float | None = None) -> tuple[torch.Tensor, torch.Tensor, dict]:
     """Learn the controls of an nfe-step sampler from the Euler / DDIM start.
 
     Stops after a number of steps, or after a time limit (default: the backbone's). Returns the running average of the
     controls as (a, B) and a summary. objective: mmd, mse, lpips or lpips_mmd (module doc). afs: one more stage, the first
     analytical (tableau.afs_denoise), so nfe network calls on nfe + 1 steps of the same grid rule (DDIM init on grid(nfe + 1)).
     on_checkpoint(step, a, B): called at each step in checkpoint_steps with the running average.
+    noise: learn fresh-noise angles theta (tableau module doc) from this initial value, at the weights' learning rate; training
+    draws new noise every step (generator seeded by seed), validation uses tableau.fresh_noise. The summary carries theta.
     """
-    controls = tableau.Tableau(*tableau.ddim(backbone.grid(nfe + afs)), device=backbone.device)
+    assert noise is None or not (afs or checkpoint_steps), "noise: no afs, no checkpoints"
+    controls = tableau.Tableau(*tableau.ddim(backbone.grid(nfe + afs)), device=backbone.device, noise=noise)
     groups = [dict(params=[controls.log_a], lr=LR_GRID), dict(params=[controls.free_B], lr=LR_WEIGHTS)]
+    if noise is not None:
+        groups.append(dict(params=[controls.theta], lr=LR_WEIGHTS))
+        draws = torch.Generator(backbone.device).manual_seed(seed)
+        train_noise = lambda z, n: list(torch.randn((n, *z.shape), generator=draws, device=z.device, dtype=z.dtype))  # noqa: E731
     hook = None if on_checkpoint is None else (lambda step: on_checkpoint(step, *(v.detach() for v in controls.build(torch.float64))))
-    summary = optimize(backbone, nfe, seed, groups, lambda z, y, grad=False: generate(backbone, *controls.build(), z, y, grad, afs=afs),
-                       lambda: f"a_N {controls.log_a[-1].exp().item():.3g}", minutes, steps, objective, features, checkpoint_steps, hook)
+    sample = lambda z, y, grad=False: generate(backbone, *controls.build(), z, y, grad, afs=afs, theta=controls.theta,  # noqa: E731
+                                                fresh=train_noise if grad and noise is not None else None)
+    progress = lambda: f"a_N {controls.log_a[-1].exp().item():.3g}" + ("" if noise is None else f" theta {[round(v, 3) for v in controls.theta.tolist()]}")  # noqa: E731
+    summary = optimize(backbone, nfe, seed, groups, sample, progress, minutes, steps, objective, features, checkpoint_steps, hook)
+    if noise is not None:
+        summary.update(noise_init=noise, theta=controls.theta.detach().tolist())
     return *(v.detach() for v in controls.build(torch.float64)), dict(summary, afs=afs) if afs else summary
 
 

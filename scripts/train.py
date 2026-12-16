@@ -14,6 +14,7 @@ carries objective = "mse" (val_cost_start / val_cost are val MSEs). --model sit_
 Tableau path only: --afs (analytical first step: nfe network calls on nfe + 1 steps), --features (MMD feature network, bank
 data/training/<model>/bank_<f>.pt from scripts/make_feature_bank.py), --objective lpips / lpips_mmd (paired LPIPS, GS loss),
 --checkpoints K1,K2,... (also write the running average at those steps to <out>_step<K>.json). --batch: training batch size.
+--noise THETA0 (tableau path): also learn fresh-noise angles theta from THETA0 (src/tableau.py; stochastic sampler, theta saved).
 Both paths: --features (dino, vgg16, ssl_r18, inception, clip), --objective energy (energy distance to the bank) / feat_paired
 (paired squared feature distance to the teacher sample), --target data (bank of real ImageNet-train images, scripts/make_data_bank.py).
 """
@@ -41,6 +42,7 @@ if __name__ == "__main__":
     ap.add_argument("--afs", action="store_true", help="analytical first step (tableau path)")
     ap.add_argument("--features", default="dino", help="feature network of the mmd / energy / feat_paired objectives: dino (default), vgg16, ssl_r18, inception, clip")
     ap.add_argument("--target", choices=shooting.TARGETS, default="reference", help="bank: reference (teacher samples, default) or data (real images)")
+    ap.add_argument("--noise", type=float, help="tableau path: learn fresh-noise angles theta from this initial value (radians)")
     ap.add_argument("--checkpoints", default="", help="comma-separated steps at which to also save the running average (tableau path)")
     budget = ap.add_mutually_exclusive_group()
     budget.add_argument("--minutes", type=float, help="training time; default per backbone")
@@ -57,10 +59,10 @@ if __name__ == "__main__":
                                                   afs=args.afs, features=args.features, objective=args.objective, batch=backbone.train_batch)
         assert args.target == "reference", "--target data: --space path only"
         a, B, summary = shooting.learn(backbone, args.nfe, args.seed, args.minutes, args.steps, args.objective, args.afs, args.features,
-                                       tuple(int(k) for k in args.checkpoints.split(",") if k), save_at)
+                                       tuple(int(k) for k in args.checkpoints.split(",") if k), save_at, args.noise)
         tableau.save(args.out, a, B, model=args.model, **summary)
     else:
-        assert not (args.afs or args.checkpoints or args.objective.startswith("lpips")), "tableau path only"
+        assert not (args.afs or args.checkpoints or args.objective.startswith("lpips") or args.noise is not None), "tableau path only"
         point, summary = shooting.learn_space(backbone, args.nfe, args.seed, args.space, args.minutes, args.steps, args.fixed_endpoint,
                                               args.endpoint, args.objective, args.features, args.target)
         control_spaces.save(args.out, point, model=args.model, **summary)

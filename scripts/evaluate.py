@@ -41,7 +41,7 @@ def sampler(backbone: backbones.Backbone, control: str | None, solver: str | Non
         return learned_baselines.sampler(saved, backbone), saved["nfe"]
     a, B, meta = tableau.load(control, backbone.device) if control else (*baselines.baseline(solver, nfe, backbone), {})
     afs = bool(meta.get("afs"))  # analytical first stage: one stage without a network call
-    return (lambda z, y: generate(backbone, a, B, z, y, s=meta.get("s"), afs=afs)), B.shape[1] - afs
+    return (lambda z, y: generate(backbone, a, B, z, y, s=meta.get("s"), afs=afs, theta=meta.get("theta"))), B.shape[1] - afs
 
 
 @torch.no_grad()
