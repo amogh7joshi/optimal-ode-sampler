@@ -54,11 +54,11 @@ def main():
     rows = [r for r in csv.DictReader(open(MAIN / "results/experiments/cost_feature_ablation/results.csv"))
             if r["model"] == "sit" and r["part"] == "A" and r["nfe"] == "4" and r["endpoint"] == args.endpoint]
     assert len(rows) == 12, len(rows)
+    backbone = backbones.load("sit")  # before DINOv2: diffusers needs its flash_attn mask applied first
     dino = Dino()
     ref_imgs = np.load(MAIN / "data/references/imagenet256/VIRTUAL_imagenet256_labeled.npz")["arr_0"]
     ref = torch.cat([dino(torch.from_numpy(ref_imgs[i:i + 500]).permute(0, 3, 1, 2)) for i in range(0, len(ref_imgs), 500)])
     floor_p, floor_r = metrics.precision_recall(ref[:5000], ref[5000:], K)  # reference half vs half: the sampling floor
-    backbone = backbones.load("sit")
     out_path = OUT / f"c4_precision_recall_{args.endpoint}.json"
     results = []
     for r in rows:
