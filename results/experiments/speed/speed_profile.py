@@ -15,7 +15,9 @@ Speedups (--config, comma list; 'fp32' = baseline: fp32 nets, TF32 off for the s
   edm2fp16   EDM2's own fp16 U-Net (its default);  compile  torch.compile of the sampler network;
   sdpa       EDM2 attention through F.scaled_dot_product_attention (SiT already uses timm's fused attention);
   nockpt     no activation checkpointing in the rollout;  fusedadam  Adam(fused=True);  nosync  no .item() in the step;
-  cachebank  bank self-term of the MMD computed once (the bank is constant);  batch<B>  training batch B.
+  cachebank  bank self-term of the MMD computed once (the bank is constant);  batch<B>  training batch B;
+  fchunk<C>  decode / feature batch C (default the backbone's: SiT 32, EDM2 2);  nodeckpt  no checkpointing of the decode +
+  features (their activations kept for the backward);  chlast  VAE decoder in channels_last memory format.
 Gate per config vs the fp32 baseline on the same batch and parameters: max abs diff of the sampler outputs, cosine of the
 parameter gradient (>= 0.99 passes). Writes --out JSON.
 """
@@ -123,6 +125,8 @@ def setup(model: str, flags: set):
             backbone.net, backbone.guide = torch.compile(backbone.net), torch.compile(backbone.guide)
         else:
             backbone.net = torch.compile(backbone.net)
+    if "chlast" in flags:
+        backbone.vae = backbone.vae.to(memory_format=torch.channels_last)
     if "bf16" in flags:
         for name in ("denoise", "images"):
             fn = getattr(backbone, name)
@@ -147,6 +151,10 @@ class AmpFeatures(objective.Features):
 def make_cost(flags: set):
     cost = objective.DinoCost()
     cost.net = AmpFeatures() if "bf16" in flags else objective.Features()
+    if "nodeckpt" in flags:
+        net = cost.net
+        net.of_samples = lambda backbone, x, grad=False: (torch.cat([net(backbone.images(c)) for c in x.split(backbone.feature_chunk)]) if grad
+                                                          else objective.Features.of_samples(net, backbone, x, grad))
     return cost
 
 
@@ -173,11 +181,12 @@ def step_parts(backbone, point, cost, bank, mmd, z, y, opt, params, ema, flags, 
         x = point.generate(backbone, z, y, grad=ckpt)  # grad only switches checkpointing; autograd is on either way
     if fence:  # split the feature pipeline and the backward into its parts
         xl = x.detach().requires_grad_()
+        ck = (lambda fn, c: fn(c)) if "nodeckpt" in flags else (lambda fn, c: torch.utils.checkpoint.checkpoint(fn, c, use_reentrant=False))
         with T("decode_fwd"):
-            imgs = torch.cat([torch.utils.checkpoint.checkpoint(backbone.images, c, use_reentrant=False) for c in xl.split(backbone.feature_chunk)])
+            imgs = torch.cat([ck(backbone.images, c) for c in xl.split(backbone.feature_chunk)])
         il = imgs.detach().requires_grad_()
         with T("dino_fwd"):
-            f = torch.cat([torch.utils.checkpoint.checkpoint(cost.net, c, use_reentrant=False) for c in il.split(backbone.feature_chunk)])
+            f = torch.cat([ck(cost.net, c) for c in il.split(backbone.feature_chunk)])
         fl = f.detach().requires_grad_()
         with T("mmd"):
             loss = mmd(fl, bank)
@@ -278,7 +287,7 @@ def eval_profile(model, nfe, flags, eval_batch, n_batches, base):
             z, y = backbone.eval_inputs(index)
             x = control_spaces.vform.generate(backbone, vf, z, y)
         with T("decode"):
-            img = backbone.outputs(x)
+            img = torch.cat([backbone.outputs(c) for c in x.split(backbone.feature_chunk if FEATURE_CHUNK[0] else 64)])
         with T("inception"):
             pool, logits = scorer.net(img)
             scorer.pool.update(pool)
