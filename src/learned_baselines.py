@@ -275,16 +275,29 @@ class GITS(Official):
 class LD3(Official):
     """LD3: official two-grid time discretisation training of UniPC, and UniPC on the learned grids."""
 
-    def __init__(self, backbone, nfe, workdir, sigma_range: tuple[float, float] | None = None):
+    def __init__(self, backbone, nfe, workdir, sigma_range: tuple[float, float] | None = None, init_grid: str = "logsnr", teacher_edm: bool = False):
         super().__init__(backbone, nfe, workdir)
+        self.init_grid, self.teacher_edm = init_grid, teacher_edm  # opt-ins: "uniform_t" = grid uniform in flow time; teacher on the official EDM range 80 -> 0.002
         self.tr, self.ds, schedules, unipc = official(THIRD / "LD3", "trainer", "dataset", "noise_schedulers", "samplers.uni_pc")
         self.sigma_range = sigma_range or (backbone.a_end, backbone.a0)  # opt-in (sigma_min, sigma_max), e.g. the official EDM (0.002, 80)
         self.ns = schedules.NoiseScheduleVE(schedule="edm", sigma_min=self.sigma_range[0], sigma_max=self.sigma_range[1])
         self.unipc = unipc.UniPC
+        self.teacher_ns = schedules.NoiseScheduleVE(schedule="edm", sigma_min=0.002, sigma_max=80.0) if teacher_edm else self.ns
 
-    def model_fn(self, model: Model) -> Callable:
+    def init_logits(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Timestep logits of the initial grid: ones / zeros = uniform logSNR (official); uniform_t = uniform in flow time t = 1 / (1 + sigma)
+        over the grid's range, as our uniform-time baselines (softmax(p1) proportional to the lambda increments)."""
+        p1, p2 = torch.ones(self.nfe + 1, device=self.device), torch.zeros(self.nfe + 1, device=self.device)
+        if self.init_grid == "uniform_t":
+            t = torch.linspace(1 / (1 + self.sigma_range[1]), 1 / (1 + self.sigma_range[0]), self.nfe + 1, dtype=torch.float64)
+            lam = torch.log(t / (1 - t))
+            d = lam[1:] - lam[:-1]
+            p1 = torch.log(torch.cat([d.mean()[None], d])).float().to(self.device)
+        return p1, p2
+
+    def model_fn(self, model: Model, ns=None) -> Callable:
         """models/edm_uncond.model_wrapper (noise prediction in float64), passing the condition through."""
-        ns = self.ns
+        ns = ns or self.ns
 
         def fn(x, t, cond=None, uncond=None):
             out = model(x, t, cond)
@@ -294,14 +307,15 @@ class LD3(Official):
     @torch.no_grad()
     def teacher(self, model, z, y):
         """gen_data.py: UniPC (bh1, order 3), 20 steps on the EDM grid."""
-        solver = self.unipc(self.ns, variant="bh1")
-        t1, t2 = solver.prepare_timesteps(steps=20, t_start=self.ns.T, t_end=self.ns.eps, skip_type="edm", device=self.device)
-        return solver.sample_simple(model_fn=self.model_fn(model), x=self.ns.prior_transformation(z), timesteps=t1, timesteps2=t2, order=3, NFEs=20,
+        ns = self.teacher_ns
+        solver = self.unipc(ns, variant="bh1")
+        t1, t2 = solver.prepare_timesteps(steps=20, t_start=ns.T, t_end=ns.eps, skip_type="edm", device=self.device)
+        return solver.sample_simple(model_fn=self.model_fn(model, ns), x=ns.prior_transformation(z), timesteps=t1, timesteps2=t2, order=3, NFEs=20,
                                     condition=y, unconditional_condition=None).float()
 
     def fit(self, model, seed, steps):
         if steps == 0:  # untrained initial grid (uniform logSNR), no teacher needed
-            ones, zeros = torch.ones(self.nfe + 1, device=self.device), torch.zeros(self.nfe + 1, device=self.device)
+            ones, zeros = self.init_logits()
             self.t1, self.t2 = self.tr.discretize_model_wrapper(ones, zeros, self.ns.lambda_max, self.ns.lambda_min, self.ns, "lambda", 0.5)()
             return
         z, y = draws(self.backbone, 100, seed)
@@ -321,6 +335,7 @@ class LD3(Official):
         torch.manual_seed(seed)  # the official mains seed everything
         self.tr.save_gif = lambda path: None
         trainer = capped(self.tr.LD3Trainer, steps)(mc, cfg)
+        trainer.params1.data.copy_(self.init_logits()[0])
         with contextlib.suppress(StopTraining):
             trainer.train(2, 5)
         best = torch.load(self.workdir / "best_v2.pt", map_location=self.device)["best_t_steps"]
@@ -332,7 +347,7 @@ class LD3(Official):
                                     NFEs=self.nfe, condition=y, unconditional_condition=None)
 
     def state(self):
-        return dict(timesteps=self.t1.tolist(), timesteps2=self.t2.tolist(), sigma_range=list(self.sigma_range))
+        return dict(timesteps=self.t1.tolist(), timesteps2=self.t2.tolist(), sigma_range=list(self.sigma_range), init_grid=self.init_grid, teacher_edm=self.teacher_edm)
 
 
 class StopTraining(Exception):
@@ -753,10 +768,10 @@ def amed_raw_equivalence(method: AMED, model: Model, n: int = 64) -> dict[str, f
 def train(backbone: Backbone, name: str, nfe: int, seed: int, steps: int | None, out: Path, options: dict | None = None) -> dict:
     """Train a baseline with its official code; return its control: (a, B, s) for tableau methods, else a pointer to
     the official sampler state. The summary records the learned parameters and the official-vs-read-off check."""
-    method = METHODS[name](backbone, nfe, Path(out).with_suffix(".work"), **{k: v for k, v in (options or {}).items() if k == "sigma_range"})
+    method = METHODS[name](backbone, nfe, Path(out).with_suffix(".work"), **{k: v for k, v in (options or {}).items() if k in ("sigma_range", "init_grid", "teacher_edm")})
     model = Model.of(backbone)
     method.fit(model, seed, steps)
-    control = dict(model=backbone.name, method=name, nfe=nfe, seed=seed, steps=steps, family=method.family, learned=method.state(), **{k: v for k, v in (options or {}).items() if k != "sigma_range"})
+    control = dict(model=backbone.name, method=name, nfe=nfe, seed=seed, steps=steps, family=method.family, learned=method.state(), **{k: v for k, v in (options or {}).items() if k not in ("sigma_range", "init_grid", "teacher_edm")})
     if hasattr(method, "method_version"):
         control["method_version"] = method.method_version
     if not method.tableau:

@@ -22,10 +22,16 @@ if __name__ == "__main__":
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--steps", type=int, help="cap on training iterations; default the official budget")
     ap.add_argument("--ld3-sigma-range", type=float, nargs=2, metavar=("MIN", "MAX"), help="ld3 only: EDM sigma range of its time grid (default: the backbone's grid ends); --steps 0 = untrained initial grid")
+    ap.add_argument("--ld3-init", choices=("logsnr", "uniform_t"), help="ld3 only: initial grid, official uniform logSNR (default) or uniform flow time")
+    ap.add_argument("--ld3-teacher-edm", action="store_true", help="ld3 only: UniPC-20 teacher on the official EDM range 80 -> 0.002 whatever the student's range")
     ap.add_argument("--method-version", help="recorded in the control")
     ap.add_argument("--out", required=True, help="control JSON to write")
     args = ap.parse_args()
     options = dict(sigma_range=tuple(args.ld3_sigma_range)) if args.ld3_sigma_range else {}
+    if args.ld3_init:
+        options["init_grid"] = args.ld3_init
+    if args.ld3_teacher_edm:
+        options["teacher_edm"] = True
     if args.method_version:
         options["method_version"] = args.method_version
     control = learned_baselines.train(backbones.load(args.model), args.method, args.nfe, args.seed, args.steps, Path(args.out), options)
