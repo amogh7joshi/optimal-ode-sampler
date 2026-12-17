@@ -109,11 +109,14 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--n", type=int, default=N_TEST)
     ap.add_argument("--chunk", type=int)
+    ap.add_argument("--feature-chunk", type=int, help="decode / feature batch (default the backbone's; 4 fits a 24 GB L4 for SiT)")
     args = ap.parse_args()
     start = time.time()
     backbone = backbones.load(args.model)
     endpoint.strict(backbone)
     dev, chunk = backbone.device, args.chunk or backbone.train_batch
+    if args.feature_chunk:
+        backbone.feature_chunk = args.feature_chunk
     saved = json.loads(Path(args.control).read_text())
     a, B, s = endpoint.control_tableau(saved, dev)
     point = relaxations.RelaxedTableau(a.cpu().numpy(), B.cpu().numpy(), (), torch.float64, dev, afs_blend=True)
