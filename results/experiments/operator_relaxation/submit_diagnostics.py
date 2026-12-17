@@ -10,8 +10,8 @@ Controls (all trained from scratch from the Euler start, 30-min budget):
   S4, latent MSE:               this folder's controls/ (submit_train.sh)
   Euler start (untrained, the common initialisation; S2 point), N 3, 4, 5, 6, 8: written here to controls/
 Validation (held-out descent test) on seed 123 of the N 4 / 6 cells. Jobs of controls still training wait for them (afterok, found
-by job name opr_<name> in the queue). One log per job; writes jobs_<subdir>.json. Outputs in <subdir>/ (default diagnostics_statemetric;
-the first pass, Frobenius geometry only, is diagnostics/).
+by job name opr_<name> in the queue). One log per job; writes jobs_<subdir>.json. Outputs in <subdir>/ (default diagnostics_jackknife; superseded:
+diagnostics/ Frobenius only, diagnostics_statemetric/ without the jackknife standard error).
 """
 import argparse
 import json
@@ -61,7 +61,7 @@ def main() -> None:
     ap.add_argument("--code", default=str(MAIN), help="checkout whose scripts/ and src/ the jobs run")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--only", help="comma-separated control names")
-    ap.add_argument("--subdir", default="diagnostics_statemetric", help="output folder under the experiment folder")
+    ap.add_argument("--subdir", default="diagnostics_jackknife", help="output folder under the experiment folder")
     a = ap.parse_args()
     code = Path(a.code)
     queue = subprocess.run(["squeue", "-h", "-u", subprocess.run(["whoami"], capture_output=True, text=True).stdout.strip(), "-o", "%i %j"],

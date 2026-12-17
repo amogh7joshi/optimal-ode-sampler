@@ -37,6 +37,7 @@ Statistics, per objective, family and pair (k, source), on per-sample coordinate
   U      = sum_{i != l} a_i . a_l / (n (n - 1)): unbiased for ||Pi_S G||_F^2 (the squared steepest-descent rate per unit Frobenius
            step inside S; the per-sample noise i = l is left out). Can be negative when the signal is below the noise.
   naive  = ||mean_i a_i||^2 (includes the noise floor m2 / n);  m2 = mean_i ||a_i||^2.
+  U_se   : delete-one-fold jackknife standard error of U (K folds); z = U / U_se.
   folds  : the n samples in K contiguous folds; U within each fold (mean, standard error), the cross-fold estimate
            sum_{f != g} m_f . m_g / (K (K - 1)) of the fold means m_f, and the mean pairwise cosine of the fold means (direction
            consistency across independent batches; the MMD costate is computed once over all n).
@@ -66,7 +67,7 @@ import endpoint
 from velocity_form import VelocityForm, level
 
 CONV_SIZES = (3, 5, 7)
-FOLDS = 5
+FOLDS = 10
 GRAM_DIM = 4096  # vector samples with d^2 <= GRAM_DIM: dense family on explicit outer products; else the Gram identity
 SMALL = ("channel_mix", "conv3", "ring_mix", "band_mix", "ring", "spatial")  # families whose mean coordinates and per-coordinate U are saved
 OBJECTIVES = ("mse", "mmd")
@@ -207,7 +208,12 @@ def stats(P: torch.Tensor, D: torch.Tensor, counts: torch.Tensor) -> dict:
     off = ~torch.eye(K, dtype=torch.bool)
     norms = M.diagonal().clamp_min(1e-300).sqrt()
     cos = (M / (norms[:, None] * norms[None]))[off.triu()] if K > 1 else torch.zeros(1)
-    return dict(U=float((P.sum() - D.sum()) / (n * (n - 1))), naive=float(P.sum() / n ** 2), m2=float(D.sum() / n),
+    U = (P.sum() - D.sum()) / (n * (n - 1))
+    # delete-one-fold jackknife of U on all n: remove fold f's rows and columns of P and its D
+    nf = n - c
+    Uf = (P.sum() - 2 * P.sum(1) + P.diagonal() - (D.sum() - D)) / (nf * (nf - 1))
+    se = float(((K - 1) / K * (Uf - Uf.mean()).square().sum()).sqrt()) if K > 1 else None
+    return dict(U=float(U), U_se=se, z=float(U) / se if se else None, naive=float(P.sum() / n ** 2), m2=float(D.sum() / n),
                 fold_U_mean=float(U_f.mean()), fold_U_se=float(U_f.std() / math.sqrt(K)) if K > 1 else None,
                 cross=float(M[off].mean()) if K > 1 else None, fold_cos=float(cos.mean()))
 
@@ -504,7 +510,8 @@ def diagnose(backbone, saved: dict, n: int = 1000, folds: int = FOLDS, chunk: in
             row = dict(dim=fam.dim(name), per_pair=[stats(P, D, counts) for P, D in per])
             for part, sel in (("total", lambda j: True), ("total_x0", lambda j: j == 0), ("total_v", lambda j: j > 0)):
                 Ps = [per[p] for p, (_, j, _) in enumerate(pairs) if sel(j)]
-                row[part] = stats(sum(P for P, _ in Ps), sum(D for _, D in Ps), counts)
+                P, D = sum(P for P, _ in Ps), sum(D for _, D in Ps)
+                row[part] = dict(stats(P, D, counts), fold_pair_sums=P.cpu().tolist(), fold_diag_sums=D.cpu().tolist())
             cert[o][name] = row
         for name in SMALL:
             if name not in fam.masks:
@@ -528,7 +535,8 @@ def diagnose(backbone, saved: dict, n: int = 1000, folds: int = FOLDS, chunk: in
             row = dict(per_pair=[stats(P, D, counts) for P, D in per])
             for part, sel in (("total", lambda j: True), ("total_x0", lambda j: j == 0), ("total_v", lambda j: j > 0)):
                 Ps = [per[p] for p, (_, j, _) in enumerate(pairs) if sel(j)]
-                row[part] = stats(sum(P for P, _ in Ps), sum(D for _, D in Ps), counts)
+                P, D = sum(P for P, _ in Ps), sum(D for _, D in Ps)
+                row[part] = dict(stats(P, D, counts), fold_pair_sums=P.cpu().tolist(), fold_diag_sums=D.cpu().tolist())
             cert_state[o][name] = row
         if fam.image:  # per-ring U of ring_mix in the state metric (rings are separate blocks of its metric)
             prof = []

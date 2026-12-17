@@ -1,6 +1,6 @@
 """Collect diagnostics/*.json (scripts/operator_diagnostic.py) into figures and summary.json (run from anywhere).
 
-python results/experiments/operator_relaxation/collect.py [RESULTS_DIR [SUBDIR]]   # default: main checkout folder, diagnostics_statemetric
+python results/experiments/operator_relaxation/collect.py [RESULTS_DIR [SUBDIR]]   # default: main checkout folder, diagnostics_jackknife
 
 Scale-free rate: r = sqrt(max(U, 0)) / J, the predicted relative decrease of J per unit step of the whole relaxation (U = certificate
 of a family summed over all pairs, J = held-out cost of the same objective on the same noises). Two geometries, one figure each
@@ -25,7 +25,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 D = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments/operator_relaxation")
-SUB = sys.argv[2] if len(sys.argv) > 2 else "diagnostics_statemetric"
+SUB = sys.argv[2] if len(sys.argv) > 2 else "diagnostics_jackknife"
 GEO = {"state": "certificates_state", "frobenius": "certificates"}
 FAMILIES = ["scalar", "channel_diag", "channel_mix", "conv3", "conv5", "conv7", "circulant_depthwise", "circulant", "band", "ring", "ring_mix",
             "spatial", "elementwise", "dense"]
@@ -55,6 +55,12 @@ def rate(d: dict, o: str, fam: str, geo: str = "state", part: str = "total") -> 
 def U(d: dict, o: str, fam: str, geo: str, p: int | None = None) -> float:
     c = d[GEO[geo]][o][fam]
     return c["total"]["U"] if p is None else c["per_pair"][p]["U"]
+
+
+def significant(d: dict, o: str, fam: str, geo: str) -> bool:
+    """U above twice its delete-one-fold jackknife standard error (conservative under the null: ~1.4x in a synthetic check)."""
+    t = d[GEO[geo]][o][fam]["total"]
+    return t["U"] > 2 * t["U_se"]
 
 
 def fams(geo: str, names=None) -> list[str]:
@@ -90,15 +96,20 @@ def fig1(rows, summary, geo):
                 m = [agg([rate(r["d"], trained, f, geo) for r in rs]) for f in F]
                 mean = np.array([a[0] for a in m])
                 err = np.array([[a[0] - a[1] for a in m], [a[2] - a[0] for a in m]])
-                ax.bar(x + (g - 1) * 0.27, mean, 0.27, yerr=err, color=COL[label], label=f"{label} ({len(rs)})", capsize=2)
-                summary.setdefault(f"fig1_{geo}", {})[f"N{n}_{trained}_{label}"] = dict(zip(F, mean.tolist()))
+                sig = [np.mean([significant(r["d"], trained, f, geo) for r in rs]) >= 0.5 for f in F]
+                floor = 1e-3 * np.nanmax(mean) if np.nanmax(mean) > 0 else 1e-6
+                for xi, mi, e0, e1, ok in zip(x, mean, err[0], err[1], sig):
+                    ax.bar(xi + (g - 1) * 0.27, max(mi, floor), 0.27, yerr=[[min(e0, max(mi, floor) - floor)], [e1]], color=COL[label], capsize=2,
+                           alpha=1.0 if ok else 0.3, hatch=None if ok else "//")
+                ax.bar([], [], color=COL[label], label=f"{label} ({len(rs)})")
+                summary.setdefault(f"fig1_{geo}", {})[f"N{n}_{trained}_{label}"] = {f: dict(rate=float(v), significant=bool(ok)) for f, v, ok in zip(F, mean, sig)}
             ax.set_yscale("log")
             ax.set_xticks(x, F, rotation=45, ha="right", fontsize=8)
             ax.set_title(f"N = {n}, trained on {trained}, {trained} adjoint")
             ax.set_ylabel("sqrt(U) / J")
             ax.legend(fontsize=8)
     unit = "unit RMS change of the perturbed states" if geo == "state" else "unit Frobenius norm of the operator step"
-    fig.suptitle(f"Exp 1: relative decrease of J per {unit}, at the trained scalar solver (test[:1000])")
+    fig.suptitle(f"Exp 1: relative decrease of J per {unit}, at the trained scalar solver (test[:1000]); faded/hatched: U < 2 SE in most seeds")
     fig.tight_layout()
     fig.savefig(D / f"fig1_families_{geo}.png", dpi=110)
 
@@ -264,6 +275,8 @@ def main():
     summary["checks"] = {r["file"]: r["d"]["check_scalar_vs_coefficient_gradient_maxrel"] for r in rows}
     summary["own_space"] = {r["file"]: {o: dict(U=r["d"]["own_space"][o]["all"]["U"], naive=r["d"]["own_space"][o]["all"]["naive"],
                                                 fold_cos=r["d"]["own_space"][o]["all"]["fold_cos"]) for o in ("mse", "mmd")} for r in rows}
+    summary["own_space_significant"] = {r["file"]: {o: bool(r["d"]["own_space"][o]["all"]["U"] > 2 * r["d"]["own_space"][o]["all"]["U_se"]) for o in ("mse", "mmd")} for r in rows}
+    summary["z_state"] = {r["file"]: {o: {f: r["d"]["certificates_state"][o][f]["total"]["z"] for f in fams("state", SHOW)} for o in ("mse", "mmd")} for r in rows}
     geos = [g for g in GEO if rows and all(GEO[g] in r["d"] for r in rows)]
     for geo in geos:
         summary[f"fold_cos_{geo}"] = {r["file"]: {o: {f: r["d"][GEO[geo]][o][f]["total"]["fold_cos"] for f in fams(geo, SHOW)} for o in ("mse", "mmd")} for r in rows}
