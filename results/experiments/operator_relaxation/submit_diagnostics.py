@@ -10,7 +10,8 @@ Controls (all trained from scratch from the Euler start, 30-min budget):
   S4, latent MSE:               this folder's controls/ (submit_train.sh)
   Euler start (untrained, the common initialisation; S2 point), N 3, 4, 5, 6, 8: written here to controls/
 Validation (held-out descent test) on seed 123 of the N 4 / 6 cells. Jobs of controls still training wait for them (afterok, found
-by job name opr_<name> in the queue). One log per job; writes jobs_diagnostics.json.
+by job name opr_<name> in the queue). One log per job; writes jobs_<subdir>.json. Outputs in <subdir>/ (default diagnostics_statemetric;
+the first pass, Frobenius geometry only, is diagnostics/).
 """
 import argparse
 import json
@@ -60,6 +61,7 @@ def main() -> None:
     ap.add_argument("--code", default=str(MAIN), help="checkout whose scripts/ and src/ the jobs run")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--only", help="comma-separated control names")
+    ap.add_argument("--subdir", default="diagnostics_statemetric", help="output folder under the experiment folder")
     a = ap.parse_args()
     code = Path(a.code)
     queue = subprocess.run(["squeue", "-h", "-u", subprocess.run(["whoami"], capture_output=True, text=True).stdout.strip(), "-o", "%i %j"],
@@ -79,9 +81,9 @@ def main() -> None:
         val = c["seed"] == 123 and c["nfe"] in VALIDATE_MIN
         minutes = DIAG_MIN[c["nfe"]] + (VALIDATE_MIN[c["nfe"]] if val else 0)
         cmd = (f"cd {code} && export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True && {PY} scripts/operator_diagnostic.py --model sit_cfg1.375 "
-               f"--control {c['path']} --out {E}/diagnostics/{c['name']}.json" + (f" --validate {VALIDATE}" if val else ""))
+               f"--control {c['path']} --out {E}/{a.subdir}/{c['name']}.json" + (f" --validate {VALIDATE}" if val else ""))
         args = ["sbatch", "--parsable", "-A", "fheide", "--nice=0", "-J", f"oprd_{c['name']}"[:60], "-t", str(minutes), "--cpus-per-task=8",
-                "--mem=16G", "--gres=gpu:1", "--exclude=tiger-g06c1g4", f"--output={E}/logs/diag_{c['name']}.log", f"--error={E}/logs/diag_{c['name']}.log"]
+                "--mem=16G", "--gres=gpu:1", "--exclude=tiger-g06c1g4", f"--output={E}/logs/{a.subdir}_{c['name']}.log", f"--error={E}/logs/{a.subdir}_{c['name']}.log"]
         if dep:
             args += [f"--dependency=afterok:{dep}", "--kill-on-invalid-dep=yes"]
         args += ["--wrap", cmd]
@@ -90,7 +92,7 @@ def main() -> None:
             continue
         jobs[c["name"]] = subprocess.run(args, check=True, capture_output=True, text=True).stdout.strip().split(";")[0]
     if not a.dry_run:
-        path = E / "jobs_diagnostics.json"
+        path = E / f"jobs_{a.subdir}.json"
         old = json.loads(path.read_text()) if path.exists() else {}
         path.write_text(json.dumps({**old, **jobs}, indent=1))
         print(",".join(jobs.values()))

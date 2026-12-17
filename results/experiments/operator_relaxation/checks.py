@@ -4,6 +4,7 @@
    coordinates, have Frobenius norm = |coordinates| (orthonormal basis) and <M, lam s^T>_F = coordinates . a(lam, s) (the
    coordinates are the adjoint of the operator map); projections nest (scalar <= ... <= dense); the Gram identity of the dense
    family equals the explicit |mean lam s^T|_F^2.
+   State-change metric: whitened b_i . b_l = d a_i^T M^+ a_l with M = E<P_m s, P_n s> materialised on correlated sources.
 2. Taps on a synthetic image denoiser (float64): lam_{k+1} from one backward equals central differences of J_mse along
    x_{k+1} += h P s_j (operator_relaxation.rollout_relaxed) for a random family direction at every pair; rollout_relaxed
    without correction equals velocity_form.generate bitwise.
@@ -63,6 +64,38 @@ P, D = opr.gram_sums(lam, s, fold, 1)
 out["families"] = dict(per_family=res, max_norm_err=max(r["norm_err"] for r in res.values()), max_adjoint_err=max(r["adjoint_err"] for r in res.values()),
                        nested=nest_ok, projections=proj, gram_vs_explicit=float(abs(P.sum() / 25 - G.square().sum()) / G.square().sum()))
 
+# 1b. state-change metric: whitened inner products b_i . b_l = d a_i^T M^+ a_l with M_mn = E<P_m s, P_n s> materialised
+mix = torch.tensor([[1.0, 0.6], [0.0, 0.8]], dtype=torch.float64)
+raw = torch.randn(400, C, H, H, dtype=torch.float64)
+smooth = raw + 0.7 * raw.roll(1, -1) + 0.4 * raw.roll(1, -2)
+src = torch.einsum("cd,bdyx->bcyx", mix, smooth) + 0.3  # channel-correlated, spatially correlated, nonzero mean
+met = opr.StateMetric(fam, 1, "cpu")
+met.add([src])
+met.finalize()
+lam2, s2 = torch.randn(2, C, H, H, dtype=torch.float64), src[:2]
+co = fam.coordinates(lam2, s2)
+wb = met.whiten(co, 0)
+merr = {}
+for name in met.names:
+    base, mask = fam.masks[name]
+    shape = fam.bases[base]
+    sel = torch.ones(shape, dtype=torch.bool) if mask is None else mask
+    idx = sel.flatten().nonzero().flatten()
+    Ps = []
+    for m in idx:
+        g = torch.zeros(int(np.prod(shape)), dtype=torch.float64)
+        g[m] = 1
+        Ps.append(fam.operator(name, g.reshape(shape))(src).flatten(1))  # [n, d]
+    Ps = torch.stack(Ps, 1)  # [n, M, d]
+    Mm = torch.einsum("bmi,bni->mn", Ps, Ps) / len(src)
+    a = co[base].flatten(1)[:, idx]
+    e, V = torch.linalg.eigh(Mm)
+    pinv = (V * torch.where(e > 1e-9 * e.max(), 1 / e, torch.zeros_like(e))) @ V.T
+    want = d * a @ pinv @ a.T
+    got = wb[name] @ wb[name].T
+    merr[name] = float((got - want).abs().max() / want.abs().max())
+out["state_metric"] = dict(per_family=merr, max_rel_err=max(merr.values()))
+
 # 2. taps vs finite differences on a synthetic image denoiser ---------------------------------------------------------------
 
 
@@ -120,11 +153,12 @@ val = opr.validate(toy, kept, "val", 400, ["scalar", "elementwise", "dense"], fr
 small = [r for r in val["runs"]]
 out["toy"] = dict(check=res["check_scalar_vs_coefficient_gradient_maxrel"],
                   U_total={o: {f: c[o][f]["total"]["U"] for f in ("scalar", "elementwise", "dense")} for o in ("mse", "mmd")},
+                  U_state={o: {f: res["certificates_state"][o][f]["total"]["U"] for f in ("scalar", "elementwise", "dense")} for o in ("mse", "mmd")},
                   nested={o: c[o]["scalar"]["total"]["naive"] <= c[o]["elementwise"]["total"]["naive"] <= c[o]["dense"]["total"]["naive"] * (1 + 1e-9) for o in ("mse", "mmd")},
                   validation=[dict(objective=r["objective"], family=r["family"], eps=r["eps"], rel_change=r["rel_change"], predicted_rel=r["predicted_rel"]) for r in small],
                   seconds=res["seconds"])
 
-ok = (out["families"]["max_norm_err"] < 1e-10 and out["families"]["max_adjoint_err"] < 1e-10 and out["families"]["nested"]
+ok = (out["state_metric"]["max_rel_err"] < 1e-8 and out["families"]["max_norm_err"] < 1e-10 and out["families"]["max_adjoint_err"] < 1e-10 and out["families"]["nested"]
       and out["families"]["gram_vs_explicit"] < 1e-10 and out["taps"]["rollout_relaxed_equals_generate"] and out["taps"]["fd_max_rel_err"] < 1e-5
       and max(out["toy"]["check"].values()) < 1e-4 and all(out["toy"]["nested"].values()))
 out["all_ok"] = bool(ok)
