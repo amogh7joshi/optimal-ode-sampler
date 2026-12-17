@@ -63,6 +63,22 @@ def significant(d: dict, o: str, fam: str, geo: str) -> bool:
     return t["U"] > 2 * t["U_se"]
 
 
+def jackknife(P: np.ndarray, D: np.ndarray, n: int) -> tuple[float, float]:
+    """(U, delete-one-fold jackknife SE) from fold pair sums P [K, K] and diagonal sums D [K] (equal folds; src stats())."""
+    K = len(D)
+    c = np.full(K, n / K)
+    U = (P.sum() - D.sum()) / (n * (n - 1))
+    nf = n - c
+    Uf = (P.sum() - 2 * P.sum(1) + np.diag(P) - (D.sum() - D)) / (nf * (nf - 1))
+    return float(U), float(np.sqrt((K - 1) / K * ((Uf - Uf.mean()) ** 2).sum()))
+
+
+def beyond(d: dict, o: str, fam: str, geo: str = "state", part: str = "total") -> tuple[float, float]:
+    """U(fam) - U(scalar) and its jackknife SE: the U-statistic of the complement coordinates (nested families, same metric)."""
+    a, b = d[GEO[geo]][o][fam][part], d[GEO[geo]][o]["scalar"][part]
+    return jackknife(np.asarray(a["fold_pair_sums"]) - np.asarray(b["fold_pair_sums"]), np.asarray(a["fold_diag_sums"]) - np.asarray(b["fold_diag_sums"]), d["n"])
+
+
 def fams(geo: str, names=None) -> list[str]:
     names = names or FAMILIES
     return [f for f in names if not (geo == "state" and f == "dense")]
@@ -237,6 +253,40 @@ def fig4(rows, geo):
     fig.savefig(D / f"fig4_pairs_{geo}.png", dpi=110)
 
 
+def fig6(rows, summary):
+    """Beyond-scalar rate sqrt(max(U_F - U_scalar, 0)) / J (state geometry, own objective) per cell and family, z in the summary."""
+    F = ["channel_mix", "conv3", "ring", "ring_mix", "circulant", "spatial", "elementwise"]
+    cells = [(t, sp, n) for t in ("mse", "mmd") for sp in ("s4", "s2") for n in (3, 4, 5, 6, 8)]
+    cells = [c for c in cells if select(rows, trained=c[0], space=c[1], nfe=c[2])] + [("euler", "euler", n) for n in (3, 4, 5, 6, 8) if select(rows, nfe=n, space="euler")]
+    fig, axes = plt.subplots(1, 2, figsize=(16, 0.38 * len(cells) + 2), sharey=True)
+    for ax, o in zip(axes, ("mse", "mmd")):
+        Z, R, labels = [], [], []
+        for t, sp, n in cells:
+            rs = select(rows, nfe=n, space="euler") if sp == "euler" else select(rows, trained=t, space=sp, nfe=n)
+            if t != "euler" and t != o:
+                pass
+            zs, rt = [], []
+            for f in F:
+                vals = [beyond(r["d"], o, f) for r in rs]
+                zs.append(np.mean([u / se if se > 0 else 0 for u, se in vals]))
+                rt.append(np.mean([np.sqrt(max(u, 0)) / r["d"]["heldout"][o] for (u, _), r in zip(vals, rs)]))
+            Z.append(zs)
+            R.append(rt)
+            labels.append(f"{'euler' if sp == 'euler' else t + '-trained ' + sp} N{n} ({len(rs)})")
+            summary.setdefault("beyond_scalar", {}).setdefault(o, {})[labels[-1]] = {f: dict(rate=r_, z_mean=z_) for f, r_, z_ in zip(F, rt, zs)}
+        Z = np.array(Z)
+        im = ax.imshow(np.clip(Z, -3, 10), cmap="RdBu_r", vmin=-10, vmax=10, aspect="auto")
+        for i in range(len(cells)):
+            for j in range(len(F)):
+                ax.text(j, i, f"{R[i][j]:.2g}\nz{Z[i, j]:.1f}", ha="center", va="center", fontsize=6, color="k" if abs(Z[i, j]) < 6 else "w")
+        ax.set_xticks(range(len(F)), F, rotation=30, ha="right")
+        ax.set_yticks(range(len(cells)), labels, fontsize=7)
+        ax.set_title(f"{o} adjoint: beyond-scalar rate (text) and mean z (colour)")
+    fig.suptitle("Descent outside every scalar weight: sqrt(U_family - U_scalar) / J per unit RMS state change; z = (U_family - U_scalar) / jackknife SE (seed mean)")
+    fig.tight_layout()
+    fig.savefig(D / "fig6_beyond_scalar.png", dpi=110)
+
+
 def fig5(rows, summary):
     vs = [r for r in rows if "validation" in r["d"]]
     if not vs:
@@ -285,6 +335,8 @@ def main():
         fig3(rows, summary, geo)
         fig4(rows, geo)
     fig5(rows, summary)
+    if "state" in geos:
+        fig6(rows, summary)
     (D / "summary.json").write_text(json.dumps(summary, indent=1))
     print(f"{len(rows)} diagnostics ({SUB}) -> {D}; geometries {geos}")
 
