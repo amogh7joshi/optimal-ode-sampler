@@ -78,6 +78,9 @@ def rows():
             out.append(dict(round="full-run gate", mode="train", model=m, nfe=4, config=f"adopted defaults, {c['steps']} steps (old run's count)",
                             fid10k=fid, old_fid10k_range=f"{min(old[m]):.2f}-{max(old[m]):.2f}", train_gpu_s=c["timing"]["train_gpu_seconds"],
                             gate="pass" if fid <= max(old[m]) + 0.1 else "FAIL"))
+        ref = json.loads((M / f"results/experiments/endpoint/scores/{m}_N4_s123_A1_50k.json").read_text())
+        out.append(dict(round="full-run gate", mode="eval", model=m, nfe=4, config="old eval, stored 50k score of the seed-123 control (H100)",
+                        fid50k=ref["fid"], fid50k_min=ref["seconds"] / 60))
         for kind in ("fast", "old"):
             p = G / f"{m}_old_control_{kind}_eval_50k.json"
             if p.exists():
