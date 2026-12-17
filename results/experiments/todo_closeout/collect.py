@@ -78,13 +78,17 @@ def c3():
                    sigma_N=r.get("sigma_N", ""), corr_z=r["corr_z"]["mean"], corr_resid_z=(r["corr_resid_z"] or {}).get("mean", ""),
                    paired_mse=r["paired_mse"], image_hf_ratio=r.get("image_hf_ratio", 1.0), latent_hf_ratio=r.get("latent_hf_ratio", 1.0),
                    image_hf_fraction=r["image_hf_fraction"], latent_hf_fraction=r["latent_hf_fraction"])
+        t = res["teacher"]["image_radial"]
+        row["image_hf_power_ratio"] = sum(r["image_radial"][65:]) / sum(t[65:])  # absolute power at r > 64 (mean over each ring), not a share
+        row["image_total_power_ratio"] = sum(r["image_radial"][1:]) / sum(t[1:])  # r >= 1; ~90% of it at r <= 3
         for q in radii:
             row[f"power_ratio_r{q}"] = r["image_radial_ratio"][q] if "image_radial_ratio" in r else 1.0
         rows.append(row)
     rows = rows[:1] + with_means(rows[1:], ["arm", "description"], ["sigma_N", "corr_z", "corr_resid_z", "paired_mse", "image_hf_ratio",
-                                                                      "latent_hf_ratio"] + [f"power_ratio_r{q}" for q in radii])
+                                                                      "latent_hf_ratio", "image_hf_power_ratio", "image_total_power_ratio"] + [f"power_ratio_r{q}" for q in radii])
     write("c3_noisy", rows, ["arm", "description", "seed", "n_seeds", "sigma_N", "corr_z", "corr_z_sd", "corr_resid_z", "paired_mse",
-                             "image_hf_ratio", "image_hf_ratio_sd", "latent_hf_ratio"] + [f"power_ratio_r{q}" for q in radii])
+                             "image_hf_ratio", "image_hf_ratio_sd", "image_hf_power_ratio", "image_hf_power_ratio_sd", "image_total_power_ratio", "latent_hf_ratio"]
+          + [f"power_ratio_r{q}" for q in radii])
 
 
 def c4():
