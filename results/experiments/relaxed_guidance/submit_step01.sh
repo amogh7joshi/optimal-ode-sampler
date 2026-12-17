@@ -4,7 +4,7 @@
 # main checkout. Prints "name jobid" lines.
 set -e
 W=$(pwd); M=/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler; O=$M/results/experiments/relaxed_guidance
-PY=/scratch/gpfs/FHEIDE/AJOSHI/.conda/envs/worldflow/bin/python
+PY=/scratch/gpfs/FHEIDE/AJOSHI/.conda/envs/worldflow/bin/python; E=results/experiments/relaxed_guidance
 mkdir -p $O/logs $O/controls $O/step0 $O/prices
 src() { [ $1 = sit ] && echo $M/results/experiments/cfg_ablation/controls/g1.375_N$2_mmd_free_s$3.json || echo $M/results/experiments/endpoint/controls/edm2_N$2_s$3_A1.json; }
 sub() { sbatch --parsable -A fheide -J "$1" -t "$2" --cpus-per-task=8 --mem=$3 --gres=gpu:1 --output=$O/logs/$1.log --error=$O/logs/$1.log ${4:+--dependency=afterok:$4 --kill-on-invalid-dep=yes} --wrap "set -e; cd $W; export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True; $5"; }
