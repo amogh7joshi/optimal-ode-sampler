@@ -103,7 +103,7 @@ FEATURE_CHUNK = [None]  # fchunk<N>: decode / feature batch (small GPUs only)
 
 
 def setup(model: str, flags: set):
-    backbone = backbones.load(model)
+    backbone = backbones.load(model, fast=False)  # this harness applies each speedup itself
     if FEATURE_CHUNK[0]:
         backbone.feature_chunk = FEATURE_CHUNK[0]
     endpoint.strict(backbone)  # fp32 baseline: TF32 off, EDM2 fp16 off
