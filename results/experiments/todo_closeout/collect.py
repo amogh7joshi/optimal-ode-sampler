@@ -56,6 +56,8 @@ def c2():
     if not p.exists():
         return
     rows = json.loads(p.read_text())["rows"]
+    # diverged samplers (endpoint study: EDM2 NFE 32 all seeds, non-finite; SiT NFE 32 seed 124, samples blow up) are excluded
+    rows = [r for r in rows if abs(r["missing"]) < 10 * r["var_ref"]]
     for r in rows:
         r["within_20pct"] = abs(r["ratio"] - 1) <= 0.2
     rows = with_means(rows, ["model", "nfe"], ["a_N", "endpoint", "missing", "se_missing", "ratio", "se_ratio", "var_ref", "var_S", "var_x", "cross_term"])

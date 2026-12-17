@@ -93,6 +93,9 @@ def main():
                 data = backbone.split("test")
                 saved = json.loads(path.read_text())
                 a, B, s = endpoint.control_tableau(saved, backbone.device)
+                if not torch.isfinite(a).all() or not torch.isfinite(B).all():  # diverged in the endpoint study (its tracker excludes it)
+                    print(f"skip {path.name}: diverged (non-finite control)", flush=True)
+                    continue
                 assert torch.allclose(s, a[:-1]), "grid-coupled S2 controls only"
                 if not rows:  # once: the decomposition's samples equal the sampler's own (velocity_form) samples
                     import analysis
