@@ -9,7 +9,8 @@ python scripts/evaluate.py --model edm2 --control CONTROL.json --noise val --cou
 --guidance G: sample at guidance G instead of the model's own (cross-CFG transfer: a control trained on sit_cfg2.0 scored at
 1.0, ...). The score JSON then also records guidance (evaluation) and train_guidance (that of the control's "model").
 
-A control without a tableau (AMED, from train_baseline.py) is sampled by its official sampler; a control of a space
+A relaxed-guidance control (src/relaxed_guidance.py) is sampled by its own velocity-form rollout; its method_version is copied
+into the score JSON. A control without a tableau (AMED, from train_baseline.py) is sampled by its official sampler; a control of a space
 (train.py --space) by the velocity_form rollout.
 """
 import argparse
@@ -26,6 +27,7 @@ import baselines
 import control_spaces
 import image_pack
 import learned_baselines
+import relaxed_guidance
 import tableau
 import velocity_form
 from provenance import stamp
@@ -34,6 +36,9 @@ from shooting import generate
 
 def sampler(backbone: backbones.Backbone, control: str | None, solver: str | None, nfe: int | None) -> tuple:
     """(fn(z, y) -> samples, nfe) of a control (a tableau, or an official sampler) or of a baseline solver."""
+    if control and json.loads(Path(control).read_text()).get("space") == relaxed_guidance.NAME:
+        point = relaxed_guidance.restore(json.loads(Path(control).read_text()), torch.float32, backbone.device)
+        return (lambda z, y: point.generate(backbone, z, y)), point.n
     if control and "space" in (saved := json.loads(Path(control).read_text())):
         vf = control_spaces.load(control, backbone.device)[0]
         return (lambda z, y: velocity_form.generate(backbone, vf, z, y)), vf.n
@@ -62,6 +67,8 @@ def main(model: str, control: str | None, solver: str | None, nfe: int | None, c
         if pack:
             kept.append(outputs.permute(0, 2, 3, 1).cpu())
     result = dict(model=model, nfe=nfe, control=control, solver=solver, **scorer.result(), seconds=round(time.time() - start))
+    if control and (version := json.loads(Path(control).read_text()).get("method_version")):
+        result["method_version"] = version
     if noise != "eval":
         result["noise"] = f"{noise}: seeds {backbones.VAL_SEED}+ (backbone.val_inputs)"
     if guidance is not None:

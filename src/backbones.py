@@ -178,6 +178,16 @@ class LatentFlow(ImageBackbone):
         x = u * t
         return x + (1 - t) * self.velocity(x, t, y)
 
+    def denoise_parts(self, u, sigma, y):
+        """(D, D^c - D^u): the guided denoiser output (bitwise as denoise) and the conditional minus unconditional output
+        (src/relaxed_guidance.py). D = s D^c + (1 - s) D^u with s = self.guidance."""
+        assert self.guidance != 1, "unguided: no conditional / unconditional pair"
+        t = 1 / (1 + sigma)
+        x = u * t
+        tt = t.reshape(-1).expand(len(x))
+        cond, uncond = self.net(torch.cat([x, x]), torch.cat([tt, tt]), torch.cat([y, torch.full_like(y, NULL_CLASS)])).chunk(2)
+        return x + (1 - t) * (uncond + self.guidance * (cond - uncond)), (1 - t) * (cond - uncond)
+
     def sample_from(self, u, a_end):
         return u / (1 + a_end)
 
@@ -222,6 +232,13 @@ class Edm2(ImageBackbone):
     def denoise(self, u, sigma, y):
         y = torch.nn.functional.one_hot(y, 1000).float()
         return self.guide(u, sigma, y).float().lerp(self.net(u, sigma, y).float(), self.guidance)
+
+    def denoise_parts(self, u, sigma, y):
+        """(D, D^main - D^guide): the autoguided output (bitwise as denoise) and the main minus guiding model output
+        (src/relaxed_guidance.py). D = w D^main + (1 - w) D^guide with w = self.guidance."""
+        y = torch.nn.functional.one_hot(y, 1000).float()
+        guide, main = self.guide(u, sigma, y).float(), self.net(u, sigma, y).float()
+        return guide.lerp(main, self.guidance), main - guide
 
     def images(self, x):
         return self.vae.decode((x - self.bias) / self.scale)["sample"].clamp(0, 1)

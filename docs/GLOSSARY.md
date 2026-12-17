@@ -38,6 +38,8 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 |---|---|---|---|
 | free endpoint | The last noise level a_N (sigma_N) is learned instead of fixed at 0.002 (EDM) or t_N = 1 (flows); the current default | `src/tableau.py` (`end=None`), `src/control_spaces.py`, `docs/cribs/DIRECTIVE_ENDPOINT.md` | yes |
 | fixed endpoint | a_N held at a chosen value (`--fixed-endpoint`, `end=SIGMA`) | same; `exp/endpoint` arm A2, `exp/cfg_ablation` `_fixed_` | yes |
+| relaxed guidance combination | Each tableau entry gets its own conditional and unconditional weights, Bc = s B + E, Bu = (1 - s) B - E, instead of one fixed guidance s on every network output (EDM2: main / guiding model); E = 0 is today's sampler (the CFG-consistent point); no extra network calls. Learned guidance strength of an entry = Bc / (Bc + Bu); per-step scale s_j = fit of E[:, j] = (s_j - s) B[:, j] | `src/relaxed_guidance.py`, `scripts/train.py --init --relax-guidance`, `exp/relaxed_guidance` (Directive G) | yes |
+| CFG-consistent directions | The sampler's own S2 coordinates (log a, free_B) at E = 0: moves that keep one fixed guidance s | `src/relaxed_guidance.py`, `exp/relaxed_guidance/price.py` | yes |
 | free evaluation levels (s ≠ a) | The network is called at a level s_k different from the noise coefficient a_k of its input; drops `grid_coupling` | `exp/pixel_gap/overnight` (A1 `free_s`), `src/tableau.py` optional `s`, `src/learned_baselines.py` | yes |
 | free row sums | The rule sum_j B[k,j] = 1 - a_k/a_0 is dropped (sub-diagonal free) and a_N may be negative; drops exactness | `exp/pixel_gap/overnight` (A2 `free_rows`), worktree `pixel-gap/oc/src/relaxed.py` | yes |
 | signed a_N | Last noise coefficient allowed to be negative (GS / GAS read-offs have a_N < 0) | `relaxed.py` (`END_SCALE = 0.01`), overnight `family` column | yes |
@@ -177,6 +179,10 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | `_N<n>` | Number of network calls (NFE) | all control / score files | yes |
 | `_s<seed>` | Training seed (123 / 124 / 125); not the same as the lower-case level s | all | yes |
 | `_50k` | Scored on 50,000 generated images | score files | yes |
+| `_relaxedguidance` | Run-name suffix: the relaxed guidance combination trained from the matched S2 control (warm start); method_version `s2_relaxed_guidance_v1` | `exp/relaxed_guidance` | yes |
+| `_relaxedguidanceinit` | The relaxed guidance combination at E = 0 on an S2 control (the same sampler; STEP 0 check) | `exp/relaxed_guidance/controls` | yes |
+| `_continued` | S2 warm-started from its own control and trained for another budget (control arm of a warm-started relaxation); method_version `s2_freeendpoint_v1_continued` | `exp/relaxed_guidance` | yes |
+| `method_version` | Field in control / score JSONs naming the sampler family version: `s2_freeendpoint_v1` (current S2), `s2_freeendpoint_v1_continued`, `s2_relaxed_guidance_v1` | `src/relaxed_guidance.py`, `scripts/train.py`, `scripts/evaluate.py` | yes |
 | `_val10k` | Scored on 10,000 images from validation noise | score files, `exp/pixel_gap` | yes |
 | `_50k_dino` / `_dino` | FD-DINOv2 row of the same 50k run | `exp/final_ours/*/results.jsonl` | yes |
 | `_at<g>` (`_at1.375`) | Control trained at one guidance, evaluated at CFG g without retraining | `exp/cfg_ablation/scores` | yes |
