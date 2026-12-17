@@ -26,7 +26,7 @@ X = MAIN / "results/experiments"
 PY = "/scratch/gpfs/FHEIDE/AJOSHI/.conda/envs/worldflow/bin/python"
 SEEDS = (123, 124, 125)
 VALIDATE = "scalar,channel_mix,ring_mix,circulant,dense"
-DIAG_MIN = {3: 15, 4: 20, 5: 22, 6: 27, 8: 35}  # unmeasured for this code: analyze_control measured 11 / 16 min at N 4 / 6 (H100), x ~1.5
+DIAG_MIN = {3: 12, 4: 14, 5: 16, 6: 18, 8: 23}  # measured first pass 6.5 / 7.9 / 9 / 10.2 / 12.8 min (H100), +20% state metric, x 1.5
 VALIDATE_MIN = {4: 60, 6: 85}  # 31 held-out J evaluations of 1000 samples (~1-1.5 min each at N 4 / 6)
 
 
