@@ -43,10 +43,16 @@ Statistics, per objective, family and pair (k, source), on per-sample coordinate
   dense uses the Gram identity sum_{i,l} (lam_i . lam_l)(s_i . s_l); vector samples with d^2 <= 4096 use the outer products.
 Totals over pairs (all, x_0 sources, v sources) add the pair blocks (the full relaxation's gradient is their concatenation).
 Beyond-scalar energy of a family = U(family) - U(scalar): the part of the descent no scalar coefficient can reach (S contains I).
+Two geometries. certificates: Frobenius (unit ||delta B||_F; favours low-rank operators: a unit Frobenius step of the identity moves
+the state 1/sqrt(d) as much as one of a rank-1 projector). certificates_state: the state-change metric (StateMetric), steepest
+rate per unit RMS change of the perturbed state x_{k+1}, M_mn = E[<P_m s, P_n s>], summed over pairs (a norm on the stacked
+perturbation; it ignores cross terms between sources of the same state); no 1/sqrt(d) handicap for the scalar family, and
+sqrt(U_state) / J = relative decrease of J per unit RMS state change. ring_profile_state: per spatial-frequency ring.
 Own space: the per-sample coefficient gradients through point's Jacobian (src/analysis.py), same statistics: the in-space residual.
 
 validate(): the direction -mean_i a_i of a family (all pairs, unit total Frobenius norm, estimated on the diagnose split) applied
-as  x_{k+1} += eps * D_{k,s}(s)  on held-out noises; J_mse and J_mmd measured for eps on a grid chosen from the predicted slope.
+as  x_{k+1} += eps * D_{k,s}(s)  on held-out noises; J_mse and J_mmd measured for eps on a grid chosen from the predicted slope,
+with the RMS change of the samples (rms_sample_change) so gains compare across families per unit output change.
 """
 import math
 import time
@@ -223,6 +229,127 @@ class Accumulator:
         return s @ s.T, q.flatten(1).sum(1)
 
 
+# ---- state-change metric --------------------------------------------------------------------------------------------------
+
+def inv_sqrt(K: torch.Tensor, rel: float = 1e-9) -> torch.Tensor:
+    """Pseudo-inverse square root of symmetric / Hermitian PSD matrices [..., m, m] (eigenvalues below rel * max dropped)."""
+    e, V = torch.linalg.eigh(K)
+    keep = e > rel * e.amax(-1, keepdim=True).clamp_min(1e-300)
+    w = torch.where(keep, e.clamp_min(1e-300).rsqrt(), torch.zeros_like(e))
+    return (V * w.unsqueeze(-2).to(V.dtype)) @ V.mH
+
+
+class StateMetric:
+    """Second-order statistics of every source s_j over the n samples, and each family's coordinates whitened in the
+    state-change metric: b = sqrt(d) M^{-1/2} a, M_mn = E[<P_m s, P_n s>], so |mean b|^2 = d g^T M^{-1} g is the squared steepest
+    rate of J per unit RMS (over elements) change of the perturbed state x_{k+1}, and the U-statistics of b are unbiased for it
+    (M estimated on the same n samples). Dense is left out for image samples (M = I (x) E[s s^T] is rank-deficient at n < d)."""
+
+    def __init__(self, fam: Families, nsrc: int, device):
+        self.fam, self.count = fam, 0
+        self.sq = torch.zeros(nsrc, *fam.shape, dtype=torch.float64, device=device)
+        if fam.image:
+            C, H = fam.C, fam.H
+            self.spec = torch.zeros(nsrc, C, C, H, H, dtype=torch.complex128, device=device)  # sum conj(S_c') S_d'
+        else:
+            self.outer = torch.zeros(nsrc, fam.d, fam.d, dtype=torch.float64, device=device)
+
+    @property
+    def names(self) -> list[str]:
+        return [f for f in self.fam.masks] if self.fam.image else list(self.fam.masks)
+
+    def add(self, srcs: list[torch.Tensor]) -> None:
+        for j, s in enumerate(srcs):
+            s = s.double()
+            self.sq[j] += (s * s).sum(0)
+            if self.fam.image:
+                S = torch.fft.fft2(s)
+                self.spec[j] += (S.conj()[:, :, None] * S[:, None]).sum(0)
+            else:
+                f = s.flatten(1)
+                self.outer[j] += f.T @ f
+        self.count += len(srcs[0])
+
+    def finalize(self) -> None:
+        """Whitening operators per source and family."""
+        fam, n, d = self.fam, self.count, self.fam.d
+        rd = math.sqrt(d)
+        self.W = []
+        for j in range(len(self.sq)):
+            Esq = self.sq[j] / n
+            w = dict(scalar=torch.full((1,), rd / math.sqrt(float(Esq.sum()) / d), dtype=torch.float64, device=Esq.device),
+                     elementwise=rd * Esq.clamp_min(1e-300).rsqrt() * (Esq > 0))
+            if not fam.image:
+                w["dense"] = rd * inv_sqrt(self.outer[j] / n)
+                self.W.append(w)
+                continue
+            C, H = fam.C, fam.H
+            HW = H * H
+            spec = self.spec[j] / n
+            R = torch.fft.ifft2(spec).real  # E sum_p s_c'(p) s_d'(p + Delta)
+            Esp = Esq.sum(0) / C
+            w["spatial"] = rd * Esp.clamp_min(1e-300).rsqrt() * (Esp > 0)
+            for name in ["channel_diag", "channel_mix"] + [f"{p}conv{k}" for k in CONV_SIZES for p in ("depthwise_", "")]:
+                r = 0 if name.startswith("channel") else int(name[-1]) // 2
+                off = torch.arange(-r, r + 1, device=R.device)
+                dy, dx = (v.flatten() for v in torch.meshgrid(off, off, indexing="ij"))
+                if name == "channel_diag" or name.startswith("depthwise"):
+                    K = torch.stack([R[c, c][(dy[None] - dy[:, None]) % H, (dx[None] - dx[:, None]) % H] for c in range(C)]) / HW
+                    w[name] = (rd * inv_sqrt(K), dy % H, dx % H)  # per output channel c, over delta
+                else:
+                    cp = torch.arange(C, device=R.device).repeat_interleave(len(dy))
+                    ddy, ddx = dy.repeat(C), dx.repeat(C)
+                    K = R[cp[:, None], cp[None], (ddy[None] - ddy[:, None]) % H, (ddx[None] - ddx[:, None]) % H] / HW
+                    w[name] = (rd * inv_sqrt(K), cp, ddy % H, ddx % H)  # shared by every output channel, over (c', delta)
+            A = spec.conj().permute(2, 3, 0, 1)  # [H, H, C, C] = E[S(f) S(f)^H]
+            w["circulant"] = rd * inv_sqrt(A)
+            Sd = spec.diagonal(dim1=0, dim2=1).real.permute(2, 0, 1)  # [C, H, H] E|S_c(f)|^2
+            w["circulant_depthwise"] = rd * Sd.clamp_min(1e-300).rsqrt() * (Sd > 1e-9 * Sd.amax())
+            for kind, idx, size, count in (("ring", fam.ring, fam.ring_size, fam.R), ("band", fam.band, fam.band_size, fam.Bn)):
+                P = torch.zeros(C, C, count, dtype=torch.complex128, device=R.device).index_add_(2, idx.flatten(), spec.reshape(C, C, -1)).real
+                P = P / (HW * size)  # <P_r s_c', P_r s_d'> / |r|
+                w[f"{kind}_mix"] = rd * inv_sqrt(P.permute(2, 0, 1))  # [count, C, C]
+                Pd = P.diagonal(dim1=0, dim2=1)  # [count, C]
+                w[f"{kind}_channel"] = rd * Pd.clamp_min(1e-300).rsqrt() * (Pd > 0)
+                Ps = Pd.sum(1) / C
+                w[kind] = rd * Ps.clamp_min(1e-300).rsqrt() * (Ps > 0)
+            self.W.append(w)
+
+    def whiten(self, coords: dict[str, torch.Tensor], j: int) -> dict[str, torch.Tensor]:
+        """Whitened coordinates [b, D] (real) of every family for source j, from Families.coordinates output."""
+        w, b = self.W[j], len(coords["scalar"])
+        out = dict(scalar=coords["scalar"] * w["scalar"], elementwise=(coords["elem"] * w["elementwise"]).flatten(1))
+        if not self.fam.image:
+            if "dense" in w:
+                out["dense"] = (coords["outer"] @ w["dense"].T).flatten(1)
+            return out
+        C = self.fam.C
+        sh = coords["shift"]
+        out["spatial"] = (coords["spatial"] * w["spatial"]).flatten(1)
+        for name, v in w.items():
+            if not isinstance(v, tuple):
+                continue
+            if len(v) == 3:  # channel-diagonal: per output channel c
+                M, iy, ix = v
+                a = torch.stack([sh[:, c, c][:, iy, ix] for c in range(C)], 1)  # [b, C, L]
+                out[name] = torch.einsum("cml,bcl->bcm", M, a).flatten(1)
+            else:
+                M, cp, iy, ix = v
+                a = sh[:, :, cp, iy, ix]  # [b, C, L]
+                out[name] = (a @ M.T).flatten(1)
+        F = torch.fft.fft2(sh)  # [b, C, C', H, H]
+        z = torch.einsum("yxde,bceyx->bcdyx", w["circulant"], F)
+        out["circulant"] = torch.cat([z.real, z.imag], 1).flatten(1)
+        zd = F.diagonal(dim1=1, dim2=2).permute(0, 3, 1, 2) * w["circulant_depthwise"]  # [b, C, H, H]
+        out["circulant_depthwise"] = torch.cat([zd.real, zd.imag], 1).flatten(1)
+        for kind in ("ring", "band"):
+            a = coords[f"{kind}_mix"]  # [b, C, C', count]
+            out[f"{kind}_mix"] = torch.einsum("rde,bcer->bcdr", w[f"{kind}_mix"], a).flatten(1)
+            out[f"{kind}_channel"] = (a.diagonal(dim1=1, dim2=2) * w[f"{kind}_channel"]).flatten(1)
+            out[kind] = coords[kind] * w[kind]
+        return out
+
+
 # ---- rollouts -------------------------------------------------------------------------------------------------------------
 
 def rollout_taps(backbone, alpha: torch.Tensor, W: torch.Tensor, t: torch.Tensor, z: torch.Tensor, y):
@@ -247,8 +374,9 @@ def rollout_taps(backbone, alpha: torch.Tensor, W: torch.Tensor, t: torch.Tensor
 
 
 @torch.no_grad()
-def rollout_relaxed(backbone, vf: VelocityForm, z: torch.Tensor, y, correction=None) -> torch.Tensor:
-    """velocity_form.generate (grid_coupling) with x_{k+1} += correction(k, [x_0, v_0 .. v_k]) when given."""
+def rollout_relaxed(backbone, vf: VelocityForm, z: torch.Tensor, y, correction=None, capture: bool = False):
+    """velocity_form.generate (grid_coupling) with x_{k+1} += correction(k, [x_0, v_0 .. v_k]) when given.
+    capture: return (sample, [x_0, v_0 .. v_{N-1}])."""
     vf = vf.to(device=z.device)
     den = lambda u, sigma: backbone.denoise(u, sigma, y)  # noqa: E731
     x0 = (1 - vf.t[0]) * z
@@ -262,7 +390,8 @@ def rollout_relaxed(backbone, vf: VelocityForm, z: torch.Tensor, y, correction=N
         if correction is not None:
             x = x + correction(k, [x0] + vs)
     t_end = vf.t[-1]
-    return backbone.sample_from(x / t_end, level(t_end).to(z.dtype))
+    x = backbone.sample_from(x / t_end, level(t_end).to(z.dtype))
+    return (x, [x0] + vs) if capture else x
 
 
 def pair_names(n: int) -> list[tuple[int, int, str]]:
@@ -287,15 +416,24 @@ def diagnose(backbone, saved: dict, n: int = 1000, folds: int = FOLDS, chunk: in
     noise, ref = data["noise"][:n], data["ref"][:n]
     label = None if data["label"] is None else data["label"][:n]
     cost, bank = backbone.cost(), torch.load(backbone.data / "bank.pt").to(dev).double()
-    x = analysis.samples(backbone, vf, noise, label)
+    fam = Families(noise.shape[1:], dev)
+    metric = StateMetric(fam, N + 1, dev)
+    parts = []
+    for i in range(0, n, backbone.sample_batch):  # analysis.samples, also collecting the source statistics
+        xb, srcs = rollout_relaxed(backbone, vf, noise[i:i + backbone.sample_batch], None if label is None else label[i:i + backbone.sample_batch], capture=True)
+        metric.add(srcs)
+        parts.append(xb)
+    metric.finalize()
+    x = torch.cat(parts)
+    del parts, srcs
     J_mmd, lam_feat = analysis.mmd_value(cost, backbone, x, bank, grad=True)
     out = dict(space=point.name, nfe=N, n=n, split=f"{split}[:{n}]", folds=folds, heldout=dict(mmd=J_mmd, mse=analysis.mse_value(x, ref)))
     del x
-    fam = Families(noise.shape[1:], dev)
     pairs = pair_names(N)
     fold_of = (torch.arange(n, device=dev) * folds) // n
     counts = torch.bincount(fold_of, minlength=folds)
     acc = {o: [{b: Accumulator(shp, folds, dev) for b, shp in fam.bases.items()} for _ in pairs] for o in OBJECTIVES}
+    acc_state = {o: [{} for _ in pairs] for o in OBJECTIVES}  # family -> Accumulator of whitened coordinates (created on first use)
     gram = not fam.outer
     store = {o: [[] for _ in range(N)] for o in OBJECTIVES}  # lam_{k+1} per objective (dense Gram / validation)
     sources = [[] for _ in range(N + 1)]
@@ -318,8 +456,13 @@ def diagnose(backbone, saved: dict, n: int = 1000, folds: int = FOLDS, chunk: in
             lams = [g.detach() for g in grads[:N]]
             coef[o].append(torch.cat([(torch.zeros_like(v) if g is None else g).reshape(len(z), -1) for g, v in zip(grads[N:], (A, Wc, T))], 1).detach().double())
             for p, (k, j, _) in enumerate(pairs):
-                for b, a in fam.coordinates(lams[k], src[j]).items():
+                co = fam.coordinates(lams[k], src[j])
+                for b, a in co.items():
                     acc[o][p][b].add(a, fb)
+                for name, bw in metric.whiten(co, j).items():
+                    if name not in acc_state[o][p]:
+                        acc_state[o][p][name] = Accumulator(bw.shape[1:], folds, dev)
+                    acc_state[o][p][name].add(bw, fb)
             if gram or keep:
                 for k in range(N):
                     store[o][k].append(lams[k].float())
@@ -377,7 +520,25 @@ def diagnose(backbone, saved: dict, n: int = 1000, folds: int = FOLDS, chunk: in
                     U, m = U[mask], m[mask]
                 entry.append(dict(mean=m.flatten().tolist(), U=U.flatten().tolist()))
             small[o][name] = entry
-    out.update(pairs=[lab for *_, lab in pairs], families={nm: fam.dim(nm) for nm in fam.names}, certificates=cert, coordinates_small=small)
+    cert_state, ring_state = {}, {}
+    for o in OBJECTIVES:
+        cert_state[o] = {}
+        for name in metric.names:
+            per = [acc_state[o][p][name].pair_sums(None) for p in range(len(pairs))]
+            row = dict(per_pair=[stats(P, D, counts) for P, D in per])
+            for part, sel in (("total", lambda j: True), ("total_x0", lambda j: j == 0), ("total_v", lambda j: j > 0)):
+                Ps = [per[p] for p, (_, j, _) in enumerate(pairs) if sel(j)]
+                row[part] = stats(sum(P for P, _ in Ps), sum(D for _, D in Ps), counts)
+            cert_state[o][name] = row
+        if fam.image:  # per-ring U of ring_mix in the state metric (rings are separate blocks of its metric)
+            prof = []
+            for p in range(len(pairs)):
+                a = acc_state[o][p]["ring_mix"]
+                s_, q = a.sum.sum(0), a.sq.sum(0)
+                prof.append(((s_ * s_ - q) / (n * (n - 1))).reshape(fam.C, fam.C, fam.R).sum((0, 1)).tolist())
+            ring_state[o] = prof
+    out.update(pairs=[lab for *_, lab in pairs], families={nm: fam.dim(nm) for nm in fam.names}, certificates=cert, coordinates_small=small,
+               certificates_state=cert_state, ring_profile_state=ring_state)
     if fam.image:
         out["frequency"] = dict(ring_size=fam.ring_size.tolist(), band_edges=fam.band_edges, band_size=fam.band_size.tolist())
     out["seconds"] = round(time.time() - clock)
@@ -443,11 +604,11 @@ def validate(backbone, kept: dict, split: str, n: int, families: list[str], frac
     cost, bank = backbone.cost(), torch.load(backbone.data / "bank.pt").to(backbone.device).double()
     vf, batch = kept["vf"], backbone.sample_batch
 
-    def J(correction=None) -> dict:
+    def J(correction=None) -> tuple[dict, torch.Tensor]:
         x = torch.cat([rollout_relaxed(backbone, vf, noise[i:i + batch], None if label is None else label[i:i + batch], correction)
                        for i in range(0, n, batch)])
-        return dict(mse=analysis.mse_value(x, ref), mmd=analysis.mmd_value(cost, backbone, x, bank))
-    base = J()
+        return dict(mse=analysis.mse_value(x, ref), mmd=analysis.mmd_value(cost, backbone, x, bank)), x
+    base, x0 = J()
     out = dict(split=f"{split}[:{n}]", base=base, runs=[])
     for o in OBJECTIVES:
         for name in families:
@@ -455,9 +616,10 @@ def validate(backbone, kept: dict, split: str, n: int, families: list[str], frac
             slope = slope_u if slope_u > 0 else norm
             for q in fractions:
                 eps = q * base[o] / slope
-                got = J(lambda k, srcs: corr(k, srcs, eps))
+                got, x = J(lambda k, srcs: corr(k, srcs, eps))
+                rms = float((x.double() - x0.double()).square().mean().sqrt())
                 out["runs"].append(dict(objective=o, family=name, fraction=q, eps=eps, mean_norm=norm, slope_unbiased=slope_u,
                                         predicted_rel=dict(unbiased=-eps * slope_u / base[o], in_sample=-eps * norm / base[o]),
-                                        J=got, rel_change={k: got[k] / base[k] - 1 for k in OBJECTIVES}))
+                                        J=got, rel_change={k: got[k] / base[k] - 1 for k in OBJECTIVES}, rms_sample_change=rms))
     out["seconds"] = round(time.time() - clock)
     return out
