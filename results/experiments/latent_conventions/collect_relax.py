@@ -75,8 +75,8 @@ def main():
             for k in ("dFID", "dObj"):
                 se = m[k + "_sd"] / len(gains) ** 0.5
                 m[k + "_se"] = se
-                m[k + "_sign"] = "+" if m[k] > 2 * se else "-" if m[k] < -2 * se else "0"
-                m[k + "_sign_correct"] = m[k + "_sign"] == m["predicted_sign"]
+                m[k + "_sign"] = ("+" if m[k] > 2 * se else "-" if m[k] < -2 * se else "0") if len(gains) >= 2 else "n/a (1 seed)"
+                m[k + "_sign_correct"] = m[k + "_sign"] == m["predicted_sign"] if len(gains) >= 2 else None
             per[c] = m
             rows.append(m)
         if len(per) < 3:
@@ -85,7 +85,9 @@ def main():
         pr = [per[c]["price"] for c in conv]
         cell = dict(model=model, nfe=n, conventions=conv,
                     spearman_price_dFID=spearman(pr, [per[c]["dFID"] for c in conv]), spearman_price_dObj=spearman(pr, [per[c]["dObj"] for c in conv]),
-                    sign_accuracy_dFID=st.mean(per[c]["dFID_sign_correct"] for c in conv), sign_accuracy_dObj=st.mean(per[c]["dObj_sign_correct"] for c in conv),
+                    sign_accuracy_dFID=st.mean(per[c]["dFID_sign_correct"] for c in conv if per[c]["dFID_sign_correct"] is not None),
+                    sign_accuracy_dObj=st.mean(per[c]["dObj_sign_correct"] for c in conv if per[c]["dObj_sign_correct"] is not None),
+                    incomplete=[f"{c} ({per[c]['n_seeds']} seeds)" for c in conv if per[c]["n_seeds"] < 3],
                     largest_price=max(conv, key=lambda c: per[c]["price"]), largest_dFID=max(conv, key=lambda c: per[c]["dFID"]),
                     largest_dObj=max(conv, key=lambda c: per[c]["dObj"]))
         relaxed_only = [c for c in conv if c != "endpoint"]
