@@ -51,6 +51,10 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | `relaxed` | The family S2 + free s + free rows (+ AFS) trained in the overnight pixel-gap runs | `exp/pixel_gap/overnight` | yes |
 | warm start / `init` | Training begins from a saved sampler instead of a plain grid; listed in the `init` column | `exp/pixel_gap/overnight/overnight.csv` | yes |
 | `embed()` | Re-expresses a sampler of a smaller space inside a larger one with identical samples | `src/control_spaces.py` | yes |
+| operator relaxation | Each scalar weight W[k,j] (and alpha_k) of a step becomes a structured linear operator on the latent (per channel, per frequency, a convolution, ...), same network calls; the first-order test of whether that would help is the certificate below | `src/operator_relaxation.py`, `scripts/operator_diagnostic.py`, `exp/operator_relaxation` | yes |
+| operator family | The allowed set of such operators, e.g. `scalar` (the usual sampler), `channel_mix` (1x1 conv), `conv3` (3x3 conv), `ring_mix` (per spatial-frequency ring, channel-mixing), `circulant` (any translation-equivariant linear map), `elementwise`, `dense` (any matrix); list and nesting in the module doc | `src/operator_relaxation.py` | yes |
+| certificate U (operator) | Noise-corrected squared size of the gradient of the cost with respect to a family's operator coefficients at the trained sampler (pairs of different samples only); U > 0 beyond the `scalar` family = a descent direction no scalar weight can reach | `exp/operator_relaxation/diagnostics/*.json` `certificates` | yes |
+| beyond-scalar energy | certificate U of a family minus that of the `scalar` family (every family contains the scalar operator) | `exp/operator_relaxation` | yes |
 
 ## 3. Costs (what the sampler is trained to minimise)
 | term | means | where it appears | still used? |
@@ -189,6 +193,8 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | `_fixed` / `_free` | Endpoint fixed / free | `exp/cfg_ablation`, `exp/cost_feature_ablation` | yes |
 | `_mmd`, `_mse`, `_energy` | Training cost in the name | same | yes |
 | `Euler` (file prefix `euler_`) | Untrained Euler baseline in the study | `exp/cost_feature_ablation/scores/euler_*` | yes |
+| `latentmse` | Run-name token for the paired latent MSE cost (`--objective mse`) | `exp/operator_relaxation/controls` | yes |
+| `_euler` (run name `sit_<n>steps_euler`) | The untrained Euler start written as a control (S2 point), diagnosed as a reference | `exp/operator_relaxation/controls` | yes |
 | `reused` | Row reused from an earlier run with an identical protocol | `exp/cost_feature_ablation` | yes |
 | `dist` | means: unknown (seen in `ours2_N5_dist`, `dss_N5_dist`) | `exp/sit_xl2/controlled/controls/*_dist` | archive |
 | `fid` (suffix in `ours3_N15_fid`) | Design tuned on a FID-style score; exact meaning: unknown | `exp/sit_xl2/controlled/controls` | archive |
