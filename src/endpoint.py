@@ -27,6 +27,7 @@ def strict(backbone) -> None:
     """fp32 networks (EDM2 use_fp16 off) and no TF32 anywhere."""
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
+    backbone.amp = False  # backbones.speedup's bf16 autocast off (SDPA / compile stay: same fp32 math)
     for value in vars(backbone).values():
         if isinstance(value, torch.nn.Module):
             for m in value.modules():

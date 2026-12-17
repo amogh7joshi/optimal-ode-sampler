@@ -25,8 +25,9 @@ import tableau
 from backbones import Backbone
 
 LR_GRID, LR_WEIGHTS, EMA_DECAY = 0.05, 0.02, 0.95
-FUSED_ADAM = False  # Directive T speedup candidate (switched on only after its gate in results/experiments/speed passes)
+FUSED_ADAM = True  # Directive T speedup (gate passed: results/experiments/speed)
 LOG_EVERY = 25
+METHOD_VERSION = "T1"  # Directive T: speed defaults (backbones.speedup) + fused Adam; with --stop-c: the convergence stopping rule
 OBJECTIVES = ("mmd", "mse", "lpips", "lpips_mmd", "energy", "feat_paired", "log_mse")
 TARGETS = ("reference", "data")
 
@@ -219,7 +220,8 @@ def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample
         summary["target"] = target
     if terminal == "feat_paired":
         summary["ref_feature_seconds"] = round(ref_seconds)
-    summary.update(batch=backbone.train_batch, train_seconds=round(seconds), timing=clock.summary(seconds))
+    summary.update(batch=backbone.train_batch, train_seconds=round(seconds), timing=clock.summary(seconds),
+                   speed=getattr(backbone, "speed", []), method_version=METHOD_VERSION)
     if stop is not None:
         summary["timing"]["check_gpu_seconds"] = stop.gpu_seconds
         summary["stop"] = stop.summary(step)
