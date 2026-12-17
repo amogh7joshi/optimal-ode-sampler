@@ -3,7 +3,7 @@
 # Euler start, fast defaults (method version T1). One run per seed with c = 1 (strictest); the first triggers of c = 2 and 1.5
 # save the running average (<out>_c2.json, <out>_c1.5.json). Check every 200 steps (a check = 256 val noises, ~8 steps' work, ~4%).
 # Safety cap: SiT 5000, EDM2 3000 steps (old wall-clock runs: 887 / 448 steps); a capped run is NOT CONVERGED.
-# Then per snapshot: FID-10k (val noise) and held-out MMD (test[:1000]). Walls: SiT 5000 x 1.1 s + checks + evals ~ 1:50 -> 2:45;
+# Then per snapshot: FID-10k (val noise, fast eval) and held-out MMD (test[:1000], OC_FAST=0: the precise path, as the old held-out numbers). Walls: SiT 5000 x 1.1 s + checks + evals ~ 1:50 -> 2:45;
 # EDM2 3000 x 2.9 s ~ 2:35 -> 4:00. mem 64G (SiT peak 43 GB GPU; host RAM for compile).
 set -e
 WT=$(cd "$(dirname "$0")/../../.." && pwd); M=/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler
@@ -15,7 +15,7 @@ for m in sit edm2; do for n in 4 6; do for s in 123 124 125; do
   evals=""
   for v in "" _c2 _c1.5; do
     evals="$evals [ -f ${stem}$v.json ] && $PY scripts/evaluate.py --model $m --control ${stem}$v.json --noise val --count 10000 --no-dino --out $E/scores/${name}${v}_val10k.json; \
-[ -f ${stem}$v.json ] && $PY results/experiments/latent_conventions/heldout.py --model $m --control ${stem}$v.json --out $E/heldout/${name}${v}.json;"
+[ -f ${stem}$v.json ] && OC_FAST=0 $PY results/experiments/latent_conventions/heldout.py --model $m --control ${stem}$v.json --out $E/heldout/${name}${v}.json;"
   done
   j=$(sbatch --parsable -A fheide --nice=0 --gres=gpu:h100:1 --cpus-per-task=8 --mem=64G -t $wall -J st_$name \
       --output=$E/logs/$name.log --error=$E/logs/$name.log --wrap "cd $WT; export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True; \
