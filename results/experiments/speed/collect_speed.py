@@ -15,8 +15,21 @@ NOTES = {"nockpt": "dropped: out of memory (SiT) / 62 GB for 7-9% (EDM2)", "chla
          "fchunk16": "EDM2: out of memory at 16", "nodeckpt": "EDM2: out of memory"}
 
 
+def defaults() -> dict:
+    """(mode, model, nfe) -> the current-default result, from whichever round measured it."""
+    out = {}
+    for f in (E / "profile").glob("*.json"):
+        if f.name.startswith("share_"):
+            continue
+        mode = "eval" if "eval" in f.name else "train"
+        for r in json.loads(f.read_text())["results"]:
+            if "error" not in r and r["config"] == DEFAULT[r["model"]]:
+                out[(mode, r["model"], r["nfe"])] = r
+    return out
+
+
 def rows():
-    out = []
+    out, dflt = [], defaults()
     for f in sorted((E / "profile").glob("*.json")):
         if f.name.startswith("share_"):
             continue
@@ -26,7 +39,7 @@ def rows():
         if not res:
             continue
         model, nfe = res[0]["model"], res[0]["nfe"]
-        default = next((r for r in res if r["config"] == DEFAULT[model]), None)
+        default = dflt.get((mode, model, nfe))
         for r in d["results"]:
             row = dict(round="2" if f.name.startswith("r2_") else "1", mode=mode, model=r.get("model", model), nfe=r.get("nfe", nfe), config=r["config"])
             if "error" in r:
