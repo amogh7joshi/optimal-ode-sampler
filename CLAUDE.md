@@ -21,6 +21,10 @@ Optimal-control learned few-step samplers for frozen diffusion / flow models.
 - Image models subclass `ImageBackbone` (DINO cubic-MMD cost, FID scorer). `toy_<ds>_<flow|diffusion>` are the 2-D toys (Gaussian-MMD cost on points, W2 scorer); their data comes from `scripts/make_toy_data.py`. `tf32` is a per-backbone flag (on for images, off for toys: it stalls their training).
 - Learned baselines (`src/learned_baselines.py`, `scripts/train_baseline.py`) run the OFFICIAL code in `third_party/` through adapters (never edit third_party), then read the tableau (a, B, s) off the official sampler and record official-vs-read-off agreement in the control. AMED (per-sample levels) is sampled through its official sampler; AMED needs a U-Net backbone, GAS an image backbone, DSS / BezierFlow a flow backbone. Recipe deviations are listed in the module docstring.
 
+## Metrics
+- `scripts/evaluate.py` writes FID, IS (mean, sd over splits of 5,000) and, on the ImageNet models, `clip_score`, `clip_top1`, `clip_top5` to one score JSON from the same samples; per-class CLIP means go to `<out stem>_clip_classes.csv`. `--solver reference` scores the reference solver; `scripts/score_images.py` scores real validation images or packed samples.
+- FD-CLIP is not reported anywhere (old numbers stay on disk).
+
 ## Running
 - Run from this folder with `/scratch/gpfs/FHEIDE/AJOSHI/.conda/envs/worldflow/bin/python`, for example `python scripts/train.py --model sit --nfe 4 --out results/experiments/NAME/N4_s123.json`.
 - Scripts inside the old experiments (`sit_xl2`, `flowdcn`, `edm2_img512`, `edm_cifar`, `edm_ffhq_afhq`, `cifar10`, `dit_xl2`, `sd15_coco`, `final_ours`) run from `results/experiments/`. `toy2d_src` holds the current toy results through `src/` (ours + official baselines); `toy2d` is the frozen 2-D toy (scripts unchanged, run from `results/experiments/toy2d/`, its sbatch files hold the paths). `schedule_v1`, `schedule_v2` and `optimal_v1` run from `scene-diffusion`, where `results/debug_visualizations/oc_sampler` links to `results/experiments/`.

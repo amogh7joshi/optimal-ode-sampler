@@ -238,6 +238,10 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | FD-DINOv2 | Frechet distance on DINOv2 features (alternative to FID) | tracker `fd_dinov2_50k` | yes |
 | ADM protocol | Scoring with the OpenAI ADM evaluator and its reference statistics (SiT / FlowDCN) | `docs/cribs/SUMMARY_FOR_AGENT.md`, `exp/sit_xl2/adm_eval` | yes |
 | sFID, IS | Spatial FID and Inception Score; both stored in SiT 50k score files (`fid`, `sfid`, `IS`, `n`, `a_N`) | `exp/final_ours/sit/results_50k.json` | yes |
+| `inception_score`, `inception_score_sd` | Inception Score of the FID samples with the FID Inception network: mean and sd over splits of 5,000 (10 splits of 50k) | `src/metrics.py` | yes |
+| `clip_score` | 100 x mean cosine similarity between each image and the text embedding of its intended class (CLIP ViT-L/14, 224 px, 80 prompts averaged, cleaned ImageNet names) | `src/metrics.py` | yes |
+| `clip_top1`, `clip_top5` | CLIP class accuracy: share of samples whose intended class is CLIP's best / among its 5 best of the 1,000 ImageNet classes | `src/metrics.py` | yes |
+| ceiling (metrics) | The same metrics on the 50,000 real ImageNet validation images at the model's resolution | `exp/metrics_v2` | yes |
 | precision / recall (k=5) | Sample-quality precision and recall; appears only in the E10 analysis, not in score files | `exp/final_ours/analysis/E10` | archive |
 | held-out J | Training cost evaluated on test noise not used in training | endpoint / cost studies | yes |
 | test noise / val noise / calib split | Noise draws kept apart: calib = training noises (seeds 123-125), val = best-iterate selection, test = held-out measurement | `data/training/`, `src/shooting.py` | yes |
