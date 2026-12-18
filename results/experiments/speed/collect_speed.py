@@ -56,7 +56,7 @@ def rows():
                 row.update(fid50k_min=r["est_fid50k_min"], max_abs_diff=g.get("max_abs_diff"),
                            speedup_vs_default=default["total_ms_per_1k"] / r["total_ms_per_1k"] if default else None,
                            **{f"pct_{k}": 100 * v / r["total_ms_per_1k"] for k, v in r["ms_per_1k"].items()})
-            row["adopted"] = ("yes" if model == "sit" else "reverted (precision_check: trains to worse samplers at NFE 6)") if r["config"] == ADOPTED.get(model) else ""
+            row["adopted"] = ("reverted except compile (no bf16 on any model)" if model == "sit" else "reverted (no bf16 on any model; precision_check: worse at 600 steps, unresolved at 1500)") if r["config"] == ADOPTED.get(model) else ""
             out.append(row)
     for m in ("sit", "edm2"):
         share = {}

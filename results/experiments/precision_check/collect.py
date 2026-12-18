@@ -25,6 +25,12 @@ for step in (403, 600, 1500):
             t = json.loads((E / f"controls/{base}.json").read_text())["timing"]["train_gpu_seconds"]
             rows.append(dict(step=step, path=path, repeat=r, fid10k=f, heldout_mmd=h, train_gpu_s_1500=t))
             g.setdefault((step, path), []).append((f, h))
+    if step == 1500 and MODEL == "edm2":  # a 4th old-path repeat: the 2d run of the same cell (same EDM2 code path, bit-equal start cost)
+        C, n = E.parent / "converged_reruns", "edm2_6steps_mmd_s2_freeendpoint_seed123"
+        f, h = json.loads((C / f"scores/{n}_val10k.json").read_text())["fid"], json.loads((C / f"heldout/{n}.json").read_text())["heldout_mmd"]
+        rows.append(dict(step=step, path="old", repeat="4 (2d run)", fid10k=f, heldout_mmd=h,
+                         train_gpu_s_1500=json.loads((C / f"controls/{n}.json").read_text())["timing"]["train_gpu_seconds"]))
+        g[(step, "old")].append((f, h))
     if all(len(g.get((step, p), [])) > 1 for p in ("old", "new")):
         for i, k in enumerate(("fid10k", "heldout_mmd")):
             o, n = ([v[i] for v in g[(step, p)]] for p in ("old", "new"))

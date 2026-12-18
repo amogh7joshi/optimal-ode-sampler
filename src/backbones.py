@@ -392,8 +392,8 @@ def load(name: str, fast: bool | None = None) -> Backbone:
 
 def speedup(backbone: Backbone) -> None:
     """Speed default of the SiT backbones: torch.compile of the sampler network (same fp32 / TF32 arithmetic, ~1.2x per training
-    step; results/experiments/speed). No bf16 on any model: on EDM2 NFE 6 it trained to worse samplers (FID-10k +0.81, 6.8 SE at
-    600 steps; results/experiments/precision_check) although it had passed the gradient gate at the untrained start."""
+    step; results/experiments/speed). No bf16 on any model (user decision): on EDM2 NFE 6 it looked worse at 600
+    steps, not resolved at 1500, where identical repeats spread by ~0.4 FID-10k on either path (results/experiments/precision_check)."""
     if isinstance(backbone, LatentFlow) and backbone.name != "flowdcn":
         backbone.net = torch.compile(backbone.net)
         backbone.speed = ["compile"]
