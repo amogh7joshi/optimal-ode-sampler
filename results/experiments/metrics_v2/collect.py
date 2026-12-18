@@ -15,9 +15,9 @@ from provenance import stamp
 
 ROOT = Path("/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler")
 OUT = ROOT / "results/experiments/metrics_v2"
-TABLES = {1: ("edm2", "EDM2-S, ImageNet-512, autoguidance 1.4"), 2: ("sit", "SiT-XL/2, ImageNet-256, CFG 1.375"), 3: ("flowdcn", "FlowDCN-XL, ImageNet-256, CFG 1.375")}
+TABLES = {1: ("edm2", "EDM2-S · ImageNet-512 · autoguidance 1.4"), 2: ("sit", "SiT-XL/2 · ImageNet-256 · CFG 1.375"), 3: ("flowdcn", "FlowDCN-XL · ImageNet-256 · CFG 1.375")}
 NAMES = dict(euler="Euler", dpmpp3m="DPM-Solver++(3M)", unipc3="UniPC-3", ipndm="iPNDM", ab3="AB3", gits="GITS", ld3="LD3", amed="AMED", gs="GS", gas="GAS",
-             dss="DSS (official recipe, retrained)", ours="Ours")
+             dss="DSS (official recipe · retrained)", ours="Ours")
 TRACKER = dict(gs="gs_full", gas="gas_full", ld3="ld3_full", amed="amed_full", dss="dss_retrained")
 METRICS = ("fid", "inception_score", "clip_score", "clip_top1", "clip_top5")
 KEYS = ("euler", "dpmpp3m", "unipc3", "ipndm", "ab3", "gits", "ld3", "amed", "gs", "gas", "dss", "ours")
