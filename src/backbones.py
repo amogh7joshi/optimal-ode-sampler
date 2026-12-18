@@ -179,6 +179,16 @@ class LatentFlow(ImageBackbone):
         x = u * t
         return x + (1 - t) * self.velocity(x, t, y)
 
+    def denoise_parts(self, u, sigma, y):
+        """(D, D^c - D^u): the guided denoiser output (bitwise as denoise) and the conditional minus unconditional output
+        (src/relaxed_guidance.py). D = s D^c + (1 - s) D^u with s = self.guidance."""
+        assert self.guidance != 1, "unguided: no conditional / unconditional pair"
+        t = 1 / (1 + sigma)
+        x = u * t
+        tt = t.reshape(-1).expand(len(x))
+        cond, uncond = self.net(torch.cat([x, x]), torch.cat([tt, tt]), torch.cat([y, torch.full_like(y, NULL_CLASS)])).chunk(2)
+        return x + (1 - t) * (uncond + self.guidance * (cond - uncond)), (1 - t) * (cond - uncond)
+
     def sample_from(self, u, a_end):
         return u / (1 + a_end)
 
@@ -223,6 +233,13 @@ class Edm2(ImageBackbone):
     def denoise(self, u, sigma, y):
         y = torch.nn.functional.one_hot(y, 1000).float()
         return self.guide(u, sigma, y).float().lerp(self.net(u, sigma, y).float(), self.guidance)
+
+    def denoise_parts(self, u, sigma, y):
+        """(D, D^main - D^guide): the autoguided output (bitwise as denoise) and the main minus guiding model output
+        (src/relaxed_guidance.py). D = w D^main + (1 - w) D^guide with w = self.guidance."""
+        y = torch.nn.functional.one_hot(y, 1000).float()
+        guide, main = self.guide(u, sigma, y).float(), self.net(u, sigma, y).float()
+        return guide.lerp(main, self.guidance), main - guide
 
     def images(self, x):
         return self.vae.decode((x - self.bias) / self.scale)["sample"].clamp(0, 1)
@@ -379,7 +396,8 @@ def amp_call(backbone, fn):
         if not getattr(backbone, "amp", False):
             return fn(*args, **kwargs)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            return fn(*args, **kwargs).float()
+            out = fn(*args, **kwargs)
+        return tuple(v.float() for v in out) if isinstance(out, tuple) else out.float()
     return call
 
 
@@ -393,7 +411,8 @@ def speedup(backbone: Backbone) -> None:
         return
     torch.backends.cudnn.allow_tf32 = True
     backbone.amp, backbone.speed = True, ["bf16_autocast", "tf32"]
-    backbone.denoise, backbone.images = amp_call(backbone, backbone.denoise), amp_call(backbone, backbone.images)
+    for name in ("denoise", "denoise_parts", "images"):
+        setattr(backbone, name, amp_call(backbone, getattr(backbone, name)))
     if isinstance(backbone, LatentFlow) and backbone.name != "flowdcn":
         backbone.net = torch.compile(backbone.net)
         backbone.feature_chunk, backbone.feature_ckpt = 16, False

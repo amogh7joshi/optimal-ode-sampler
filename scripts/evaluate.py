@@ -26,6 +26,7 @@ import baselines
 import control_spaces
 import image_pack
 import learned_baselines
+import relaxed_guidance
 import tableau
 import velocity_form
 from provenance import stamp
@@ -34,6 +35,9 @@ from shooting import generate
 
 def sampler(backbone: backbones.Backbone, control: str | None, solver: str | None, nfe: int | None) -> tuple:
     """(fn(z, y) -> samples, nfe) of a control (a tableau, or an official sampler) or of a baseline solver."""
+    if control and json.loads(Path(control).read_text()).get("space") == relaxed_guidance.NAME:
+        point = relaxed_guidance.restore(json.loads(Path(control).read_text()), torch.float32, backbone.device)
+        return (lambda z, y: point.generate(backbone, z, y)), point.n
     if control and "space" in (saved := json.loads(Path(control).read_text())):
         vf = control_spaces.load(control, backbone.device)[0]
         return (lambda z, y: velocity_form.generate(backbone, vf, z, y)), vf.n
@@ -62,6 +66,8 @@ def main(model: str, control: str | None, solver: str | None, nfe: int | None, c
         if pack:
             kept.append(outputs.permute(0, 2, 3, 1).cpu())
     result = dict(model=model, nfe=nfe, control=control, solver=solver, **scorer.result(), seconds=round(time.time() - start))
+    if control and (version := json.loads(Path(control).read_text()).get("method_version")):
+        result["method_version"] = version
     if noise != "eval":
         result["noise"] = f"{noise}: seeds {backbones.VAL_SEED}+ (backbone.val_inputs)"
     if guidance is not None:

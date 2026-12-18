@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import backbones
 import control_spaces
 import relaxations
+import relaxed_guidance
 import shooting
 import tableau
 
@@ -40,10 +41,11 @@ if __name__ == "__main__":
     ap.add_argument("--endpoint", type=float, help="S2 --fixed-endpoint: the terminal level sigma_N (default the backbone's a_end)")
     ap.add_argument("--objective", choices=shooting.OBJECTIVES, default="mmd", help="terminal objective (src/shooting.py): mmd (default), mse, log_mse (BNS), energy, feat_paired, lpips, lpips_mmd")
     ap.add_argument("--batch", type=int, help="training batch size (default per backbone)")
-    ap.add_argument("--afs", action="store_true", help="analytical first step (tableau path)")
+    ap.add_argument("--afs", action="store_true", help="analytical first step: nfe network calls on nfe + 1 stages (tableau and --relax paths)")
     ap.add_argument("--relax", default="", help="comma list of conventions freed from the S2 tableau (src/relaxations.py): levels, consistency, x0_scale")
     ap.add_argument("--features", default="dino", help="feature network of the mmd / energy / feat_paired objectives: dino (default), vgg16, ssl_r18, inception, clip")
     ap.add_argument("--target", choices=shooting.TARGETS, default="reference", help="bank: reference (teacher samples, default) or data (real images)")
+    ap.add_argument("--relax-guidance", action="store_true", help="S2 with its own conditional / unconditional weight per entry (src/relaxed_guidance.py), from the S2 Euler start with E = 0")
     ap.add_argument("--noise", type=float, help="tableau path: learn fresh-noise angles theta from this initial value (radians)")
     ap.add_argument("--checkpoints", default="", help="comma-separated steps at which to also save the running average (tableau and space paths)")
     budget = ap.add_mutually_exclusive_group()
@@ -59,14 +61,21 @@ if __name__ == "__main__":
     checkpoints, stem = tuple(int(k) for k in args.checkpoints.split(",") if k), args.out.removesuffix(".json")
     if args.batch:
         backbone.train_batch = args.batch
-    if args.relax:
-        assert args.space is None and not (args.afs or args.fixed_endpoint or args.checkpoints), "--relax: its own path (S2 tableau + freed conventions)"
-        free = tuple(args.relax.split(","))
-        point = relaxations.RelaxedTableau.euler(backbone, args.nfe, free)
+    if args.relax_guidance:
+        assert args.space is None and not (args.relax or args.afs or args.noise or args.fixed_endpoint or args.checkpoints), "--relax-guidance: its own path"
+        point = relaxed_guidance.RelaxedGuidance.euler(backbone, args.nfe)
         summary = shooting.optimize(backbone, args.nfe, args.seed, point.groups(shooting.LR_GRID, shooting.LR_WEIGHTS),
                                     lambda z, y, grad=False: point.generate(backbone, z, y, grad), point.progress, args.minutes, args.steps,
                                     args.objective, args.features, target=args.target)
-        tableau.save(args.out, **point.saved(), model=args.model, relaxations=list(free), **summary)
+        relaxed_guidance.save(args.out, point, model=args.model, **summary)
+    elif args.relax:
+        assert args.space is None and not (args.noise or args.fixed_endpoint or args.checkpoints), "--relax: its own path (S2 tableau + freed conventions, optionally --afs)"
+        free = tuple(args.relax.split(","))
+        point = relaxations.RelaxedTableau.euler(backbone, args.nfe, free, afs=args.afs)
+        summary = shooting.optimize(backbone, args.nfe, args.seed, point.groups(shooting.LR_GRID, shooting.LR_WEIGHTS),
+                                    lambda z, y, grad=False: point.generate(backbone, z, y, grad), point.progress, args.minutes, args.steps,
+                                    args.objective, args.features, target=args.target)
+        tableau.save(args.out, **point.saved(), model=args.model, relaxations=list(free), **(dict(afs=True) if args.afs else {}), **summary)
     elif args.space is None:
         assert not args.fixed_endpoint, "--fixed-endpoint needs --space S1_restricted_history or S2_full_history"
         save_at = lambda step, a, B: tableau.save(f"{stem}_step{step}.json", a, B, model=args.model, nfe=args.nfe, seed=args.seed, steps=step,  # noqa: E731

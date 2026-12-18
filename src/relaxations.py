@@ -30,11 +30,13 @@ TRAINABLE = ("levels", "consistency", "x0_scale")  # trained here; afs: tableau 
 class RelaxedTableau:
     """S2 tableau plus the coordinates of the conventions in `free` (module doc). params: name -> leaf tensor."""
 
-    def __init__(self, a, B, free=(), dtype=torch.float32, device="cuda", afs_blend: bool = False):
+    def __init__(self, a, B, free=(), dtype=torch.float32, device="cuda", afs_blend: bool = False, afs: bool = False):
+        """afs_blend (prices): every coordinate present, incl. lam. afs: stage 0 is the analytical first step (no network call)."""
         a, B = np.asarray(a, np.float64), np.asarray(B, np.float64)
         n = B.shape[1]
         assert set(free) <= set(TRAINABLE), free
-        self.n, self.a0, self.free, self.dtype = n, float(a[0]), tuple(free), dtype
+        assert not (afs and afs_blend)
+        self.n, self.a0, self.free, self.dtype, self.afs = n, float(a[0]), tuple(free), dtype, afs
         t = lambda v: torch.tensor(np.asarray(v, np.float64), dtype=dtype, device=device)  # noqa: E731
         self.below = t(np.tril(np.ones((n + 1, n)), -2))
         self.sub = t(np.tril(np.ones((n + 1, n)), -1)) - self.below
@@ -51,9 +53,10 @@ class RelaxedTableau:
             p.requires_grad_()
 
     @classmethod
-    def euler(cls, backbone, n: int, free=(), dtype=torch.float32):
-        """The S2 Euler / DDIM start on backbone.grid(n) (as control_spaces.S2FullHistory.euler), relaxation coordinates 0."""
-        return cls(*tableau.ddim(backbone.grid(n)), free, dtype, backbone.device)
+    def euler(cls, backbone, n: int, free=(), dtype=torch.float32, afs: bool = False):
+        """The S2 Euler / DDIM start on backbone.grid(n) (as control_spaces.S2FullHistory.euler), relaxation coordinates 0;
+        afs: n network calls on n + 1 stages, the first analytical (as shooting.learn)."""
+        return cls(*tableau.ddim(backbone.grid(n + afs)), free, dtype, backbone.device, afs=afs)
 
     def build(self):
         """(c [N+1], B [N+1, N], s [N], lam or None) in self.dtype, differentiable."""
@@ -78,7 +81,7 @@ class RelaxedTableau:
 
     def generate(self, backbone, z, y, grad: bool = False):
         c, B, s, lam = self.build()
-        u = rollout(lambda v, l: backbone.denoise(v, l, y), z, c, B, s, lam, grad)
+        u = rollout(lambda v, l: backbone.denoise(v, l, y), z, c, B, s, lam, grad, self.afs)
         return backbone.sample_from(u, c[-1])
 
     def progress(self) -> str:
@@ -92,8 +95,8 @@ class RelaxedTableau:
         return dict(a=c, B=B, s=s)
 
 
-def rollout(denoise, z, c, B, s, lam=None, grad: bool = False):
-    """tableau.rollout with an optional AFS blend of stage 0 (lam = 1: the network alone)."""
+def rollout(denoise, z, c, B, s, lam=None, grad: bool = False, afs: bool = False):
+    """tableau.rollout with an optional AFS blend of stage 0 (lam = 1: the network alone); afs: stage 0 analytical only."""
     outs = []
     for k in range(B.shape[1] + 1):
         u = c[k].to(z.dtype) * z
@@ -102,6 +105,9 @@ def rollout(denoise, z, c, B, s, lam=None, grad: bool = False):
         if k == B.shape[1]:
             return u
         level = s[k].to(z.dtype)
+        if k == 0 and afs:
+            outs.append(tableau.afs_denoise(u, level))
+            continue
         d = torch.utils.checkpoint.checkpoint(denoise, u, level, use_reentrant=False) if grad else denoise(u, level)
         if k == 0 and lam is not None:
             lt = lam.to(z.dtype)
