@@ -1,6 +1,9 @@
-"""Streaming image metrics on the GPU: FID, sFID, IS, precision / recall and FD-DINOv2. No features are written to disk."""
+"""Streaming image metrics on the GPU: FID, sFID, IS, precision / recall, FD-DINOv2 and, for ImageNet labels, the CLIP class
+metrics. No features are written to disk."""
+import csv
 import math
 import sys
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -8,7 +11,8 @@ import torch.nn.functional as F
 from torch_fidelity.feature_extractor_inceptionv3 import FeatureExtractorInceptionV3
 
 import backbones
-from objective import DINO_REPO, MEAN, STD
+from imagenet_prompts import CLASSES, TEMPLATES
+from objective import CLIP_DIR, DINO_REPO, MEAN, STD, ClipFeatures
 
 POT = backbones.THIRD_PARTY / "pot"
 
@@ -62,13 +66,48 @@ def precision_recall(ref: torch.Tensor, gen: torch.Tensor, k: int = 3, chunk: in
     return inside / len(gen), float(covered.double().mean())
 
 
+class ClipClasses:
+    """CLIP ViT-L/14 zero-shot scores of images against the 1,000 ImageNet classes. Text embedding of a class: the 80 prompts are
+    embedded and normalised, averaged and normalised again (the official zero-shot classifier)."""
+
+    def __init__(self):
+        self.image = ClipFeatures()
+        self.text = self.class_embeddings()
+
+    @staticmethod
+    @torch.no_grad()
+    def class_embeddings(batch: int = 25) -> torch.Tensor:
+        """[768, 1000]; batch counts classes (80 prompts each)."""
+        from transformers import CLIPTextModelWithProjection, CLIPTokenizer  # slow import
+
+        snapshot = max(Path(CLIP_DIR).iterdir())
+        net = CLIPTextModelWithProjection.from_pretrained(snapshot, local_files_only=True).cuda().eval()
+        tokenizer, rows = CLIPTokenizer.from_pretrained(snapshot, local_files_only=True), []
+        for i in range(0, len(CLASSES), batch):
+            prompts = [t.format(c) for c in CLASSES[i:i + batch] for t in TEMPLATES]
+            tokens = tokenizer(prompts, padding=True, return_tensors="pt").to("cuda")
+            rows.append(F.normalize(net(**tokens).text_embeds.float(), dim=-1).view(-1, len(TEMPLATES), 768).mean(1))
+        return F.normalize(torch.cat(rows), dim=-1).T
+
+    def __call__(self, images: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        """uint8 square images, class indices -> [label, cosine to the class text, top-1 hit, top-5 hit] per image. Resize: bicubic,
+        antialiased, no crop, clipped to the pixel range as PIL does. Classes with the same text (two pairs) tie and count as hits."""
+        x = F.interpolate(images.float(), size=(224, 224), mode="bicubic", antialias=True).clamp(0, 255) / 255
+        cosine = self.image(x) @ self.text
+        own = cosine.gather(1, labels[:, None])
+        rank = (cosine > own + 1e-6).sum(1)
+        return torch.stack([labels.double(), own[:, 0].double(), (rank < 1).double(), (rank < 5).double()], 1)
+
+
 class ImageScorer:
-    """Feed uint8 NCHW batches with update(), read all metrics with result(). References live in data/references/<dataset>."""
+    """Feed uint8 NCHW batches with update(), read all metrics with result(). References live in data/references/<dataset>.
+    Batches given with their ImageNet class labels are also scored by CLIP: clip_score (100 x mean cosine), clip_top1, clip_top5."""
 
     def __init__(self, backbone: backbones.ImageBackbone, dino: bool = True):
         self.folder = backbone.references
         self.adm = (self.folder / "fid_features.npy").exists()  # ImageNet 256 uses the full ADM protocol
         self.net = FeatureExtractorInceptionV3("inception-v3-compat", ["2048", "logits_unbiased"]).cuda().eval()
+        self.clip, self.clips = None, []
         self.net.Mixed_6d.branch1x1.register_forward_hook(self.keep_spatial)
         self.pool, self.spatial, self.dino = Moments(2048), Moments(2023), Moments(1024) if dino else None
         self.features, self.probs, self.tap = [], [], None
@@ -80,13 +119,16 @@ class ImageScorer:
         self.tap = out[:, :7].permute(0, 2, 3, 1).flatten(1)
 
     @torch.no_grad()
-    def update(self, images: torch.Tensor) -> None:
+    def update(self, images: torch.Tensor, labels: torch.Tensor | None = None) -> None:
         pool, logits = self.net(images)
         self.pool.update(pool)
+        self.probs.append(logits.double().softmax(1))
+        if labels is not None:
+            self.clip = self.clip or ClipClasses()
+            self.clips += [self.clip(x, y) for x, y in zip(images.split(64), labels.split(64))]
         if self.adm:
             self.spatial.update(self.tap)
             self.features.append(pool.float())
-            self.probs.append(logits.softmax(1).double())
         if self.dino:
             for part in images.split(64):
                 x = F.interpolate(part.float(), size=(224, 224), mode="bicubic", antialias=True) / 255
@@ -95,16 +137,32 @@ class ImageScorer:
     def result(self) -> dict[str, float]:
         ref = np.load(self.folder / "fid.npz")
         out = dict(n=self.pool.n, fid=frechet(*self.pool.stats(), ref["mu"], ref["sigma"]))
+        scores = [(q * (q.log() - q.mean(0).log())).sum(1).mean().exp().item() for q in torch.cat(self.probs).split(5000)]
+        out.update(inception_score=float(np.mean(scores)), inception_score_sd=float(np.std(scores)))  # 10 splits of 50k
+        if self.clips:
+            cosine, top1, top5 = torch.cat(self.clips)[:, 1:].mean(0).tolist()
+            out.update(clip_score=100 * cosine, clip_top1=top1, clip_top5=top5)
         if self.adm:
-            p = torch.cat(self.probs).split(5000)
             out["sfid"] = frechet(*self.spatial.stats(), ref["mu_s"], ref["sigma_s"])
-            out["inception_score"] = float(np.mean([(q * (q.log() - q.mean(0).log())).sum(1).mean().exp().item() for q in p]))
             known = torch.from_numpy(np.load(self.folder / "fid_features.npy")).cuda()
             out["precision"], out["recall"] = precision_recall(known, torch.cat(self.features))
         if self.dino:
             ref = np.load(self.folder / "dino.npz")
             out["fd_dinov2"] = frechet(*self.dino.stats(), ref["mu"], ref["sigma"])
         return out
+
+    def save_classes(self, scores: str | Path) -> dict[str, str]:
+        """Write the CLIP metrics of each class next to the score JSON (<stem>_clip_classes.csv); {} without labels."""
+        if not self.clips:
+            return {}
+        rows, path = torch.cat(self.clips), Path(scores).with_name(Path(scores).stem + "_clip_classes.csv")
+        n = torch.zeros(len(CLASSES), dtype=torch.float64, device="cuda").index_add(0, rows[:, 0].long(), torch.ones(len(rows), dtype=torch.float64, device="cuda"))
+        mean = torch.zeros(len(CLASSES), 3, dtype=torch.float64, device="cuda").index_add(0, rows[:, 0].long(), rows[:, 1:]) / n[:, None]
+        with open(path, "w", newline="") as f:
+            out = csv.writer(f)
+            out.writerow(["class", "name", "n", "clip_score", "clip_top1", "clip_top5"])
+            out.writerows([i, c, int(k), 100 * s, a, b] for i, (c, k, (s, a, b)) in enumerate(zip(CLASSES, n.tolist(), mean.tolist())))
+        return dict(clip_classes=str(path))
 
 
 def exact_w2(x: np.ndarray, y: np.ndarray) -> float:
@@ -132,7 +190,7 @@ class PointScorer:
     def __init__(self, backbone: backbones.Backbone):
         self.ref, self.points = torch.load(backbone.references / "data.pt"), []
 
-    def update(self, points: torch.Tensor) -> None:
+    def update(self, points: torch.Tensor, labels: None = None) -> None:
         self.points.append(points.double().cpu())
 
     def result(self) -> dict[str, float]:
