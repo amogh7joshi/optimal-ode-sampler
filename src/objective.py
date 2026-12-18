@@ -26,21 +26,12 @@ class Features:
         return torch.cat([F.normalize(h.float(), dim=-1) for h in halves], dim=-1)
 
     def of_samples(self, backbone, x: torch.Tensor, grad: bool = False) -> torch.Tensor:
-        """Features of final samples, decoded in chunks; with grad=True each chunk is checkpointed unless the backbone sets
-        feature_ckpt = False. Under bf16 autocast when backbone.amp (backbones.speedup)."""
+        """Features of final samples, decoded in chunks; with grad=True each chunk is checkpointed."""
         chunks = x.split(backbone.feature_chunk)
-
-        def feats(c):
-            if not getattr(backbone, "amp", False):
-                return self(backbone.images(c))
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                return self(backbone.images(c)).float()
         if grad:
-            if not getattr(backbone, "feature_ckpt", True):
-                return torch.cat([feats(c) for c in chunks])
-            return torch.cat([checkpoint(feats, c, use_reentrant=False) for c in chunks])
+            return torch.cat([checkpoint(lambda c: self(backbone.images(c)), c, use_reentrant=False) for c in chunks])
         with torch.no_grad():
-            return torch.cat([feats(c) for c in chunks])
+            return torch.cat([self(backbone.images(c)) for c in chunks])
 
 
 def mmd2(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:

@@ -98,7 +98,7 @@ class Backbone:
 class ImageBackbone(Backbone):
     """A backbone whose samples are decoded to images and judged by DINOv2 features and the image metrics."""
 
-    feature_chunk, tf32, feature_ckpt, amp, decode_chunk = 32, True, True, False, 64
+    feature_chunk, tf32, decode_chunk = 32, True, 64
 
     def images(self, x: torch.Tensor) -> torch.Tensor:
         """Differentiable decode to images in [0, 1]."""
@@ -379,7 +379,7 @@ def at_guidance(name: str, guidance: float | None) -> str:
     return f"sit_cfg{float(guidance)}"
 
 
-FAST = os.environ.get("OC_FAST", "1") != "0"  # Directive T speed defaults (results/experiments/speed); OC_FAST=0 = the old fp32/fp16 path
+FAST = os.environ.get("OC_FAST", "1") != "0"  # Directive T speed defaults (results/experiments/speed); OC_FAST=0 = none of them
 
 
 def load(name: str, fast: bool | None = None) -> Backbone:
@@ -390,31 +390,13 @@ def load(name: str, fast: bool | None = None) -> Backbone:
     return backbone
 
 
-def amp_call(backbone, fn):
-    """fn under bf16 autocast while backbone.amp is set (read at call time, so endpoint.strict can switch it off); float32 out."""
-    def call(*args, **kwargs):
-        if not getattr(backbone, "amp", False):
-            return fn(*args, **kwargs)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            out = fn(*args, **kwargs)
-        return tuple(v.float() for v in out) if isinstance(out, tuple) else out.float()
-    return call
-
-
 def speedup(backbone: Backbone) -> None:
-    """Speed defaults of the SiT backbones (results/experiments/speed): bf16 autocast for the frozen sampler network, the VAE decode
-    and the DINOv2 training features (backbone.amp), torch.compile of the network, decode / features in chunks of 16 without
-    checkpointing, fused Adam (shooting). speed_tag() names them.
-    EDM2 stays on its previous path (own fp16 U-Net, TF32): its bf16 defaults trained to worse samplers at NFE 6 (FID-10k +0.81,
-    6.8 SE at 600 steps; results/experiments/precision_check), although they had passed the gradient-cosine gate at the start point."""
-    if not isinstance(backbone, LatentFlow) or backbone.name == "flowdcn":
-        return
-    backbone.amp = True
-    for name in ("denoise", "denoise_parts", "images"):
-        setattr(backbone, name, amp_call(backbone, getattr(backbone, name)))
-    backbone.net = torch.compile(backbone.net)
-    backbone.feature_chunk, backbone.feature_ckpt = 16, False
-    backbone.speed = ["bf16_autocast", "tf32", "compile", "feature_chunk16", "no_feature_checkpoint", "fused_adam"]
+    """Speed default of the SiT backbones: torch.compile of the sampler network (same fp32 / TF32 arithmetic, ~1.2x per training
+    step; results/experiments/speed). No bf16 on any model: on EDM2 NFE 6 it trained to worse samplers (FID-10k +0.81, 6.8 SE at
+    600 steps; results/experiments/precision_check) although it had passed the gradient gate at the untrained start."""
+    if isinstance(backbone, LatentFlow) and backbone.name != "flowdcn":
+        backbone.net = torch.compile(backbone.net)
+        backbone.speed = ["compile"]
 
 
 def speed_tag(backbone) -> list[str]:

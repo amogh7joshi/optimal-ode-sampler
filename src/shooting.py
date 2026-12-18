@@ -28,7 +28,7 @@ from backbones import Backbone
 LR_GRID, LR_WEIGHTS, EMA_DECAY = 0.05, 0.02, 0.95
 LOG_EVERY = 25
 BUDGET_STEPS, BUDGET_BATCH = 1500, 32  # the fixed training budget of every image-model run: 48,000 sampled images (Directive T, amended)
-METHOD_VERSION = "T2"  # fixed budget BUDGET_STEPS x BUDGET_BATCH + the speed defaults of backbones.speedup
+METHOD_VERSION = "T2"  # fixed budget BUDGET_STEPS x BUDGET_BATCH, no bf16 (backbones.speedup)
 OBJECTIVES = ("mmd", "mse", "lpips", "lpips_mmd", "energy", "feat_paired", "log_mse")
 TARGETS = ("reference", "data")
 
@@ -158,7 +158,7 @@ def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample
     perceptual = objective_lpips() if uses_lpips else None
     data, val = backbone.split(f"calib_s{seed}"), backbone.split("val")
     params = [p for g in groups for p in g["params"]]
-    opt = torch.optim.Adam(groups, fused=bool(backbones.speed_tag(backbone)))
+    opt = torch.optim.Adam(groups)
     ref_seconds, ref_feats, val_ref_feats = time.time(), None, None
     if terminal == "feat_paired":  # teacher features of the training and val splits, once, outside the training clock
         ref_feats, val_ref_feats = (objective.features(backbone, d["ref"].to(backbone.device)) for d in (data, val))
