@@ -14,6 +14,7 @@ mkdir -p $E/logs $E/controls $E/scores $E/heldout
 fast=$([ $m = sit ] && echo ${SIT_FAST:-1} || echo 1)
 wall=$([ $m = edm2 ] && echo 03:10:00 || { [ $fast = 1 ] && echo 01:15:00 || echo 02:30:00; })
 run() {  # arm nfe flags
+  local s n c j
   for s in 123 124 125; do
     n=${m}_${2}steps_mmd_$1_seed$s; c=$E/controls/$n.json
     j=$(sbatch --parsable -A fheide --nice=0 --gres=gpu:h100:1 --cpus-per-task=8 --mem=16G -t $wall -J cr_$n --output=$E/logs/$n.log --error=$E/logs/$n.log \
