@@ -158,7 +158,7 @@ def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample
     perceptual = objective_lpips() if uses_lpips else None
     data, val = backbone.split(f"calib_s{seed}"), backbone.split("val")
     params = [p for g in groups for p in g["params"]]
-    opt = torch.optim.Adam(groups, fused=backbones.FAST and backbone.device != "cpu")
+    opt = torch.optim.Adam(groups, fused=bool(backbones.speed_tag(backbone)))
     ref_seconds, ref_feats, val_ref_feats = time.time(), None, None
     if terminal == "feat_paired":  # teacher features of the training and val splits, once, outside the training clock
         ref_feats, val_ref_feats = (objective.features(backbone, d["ref"].to(backbone.device)) for d in (data, val))

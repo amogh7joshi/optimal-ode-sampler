@@ -402,58 +402,20 @@ def amp_call(backbone, fn):
 
 
 def speedup(backbone: Backbone) -> None:
-    """The speedups that passed the gate of results/experiments/speed (Directive T PART 1); speed_tag() names them.
-    Image backbones: bf16 autocast for the frozen sampler network, the VAE decode and the DINOv2 training features (backbone.amp),
-    TF32 for cuDNN too. SiT: torch.compile of the network, decode / features in chunks of 16 without checkpointing.
-    EDM2: bf16 autocast instead of its own fp16 U-Net (which fails the gradient gate), attention through
-    scaled_dot_product_attention, decode / features in chunks of 8 (checkpointed). Other backbones: unchanged."""
-    if not isinstance(backbone, ImageBackbone) or not isinstance(backbone, (LatentFlow, Edm2)):
+    """Speed defaults of the SiT backbones (results/experiments/speed): bf16 autocast for the frozen sampler network, the VAE decode
+    and the DINOv2 training features (backbone.amp), torch.compile of the network, decode / features in chunks of 16 without
+    checkpointing, fused Adam (shooting). speed_tag() names them.
+    EDM2 stays on its previous path (own fp16 U-Net, TF32): its bf16 defaults trained to worse samplers at NFE 6 (FID-10k +0.81,
+    6.8 SE at 600 steps; results/experiments/precision_check), although they had passed the gradient-cosine gate at the start point."""
+    if not isinstance(backbone, LatentFlow) or backbone.name == "flowdcn":
         return
-    torch.backends.cudnn.allow_tf32 = True
-    backbone.amp, backbone.speed = True, ["bf16_autocast", "tf32"]
+    backbone.amp = True
     for name in ("denoise", "denoise_parts", "images"):
         setattr(backbone, name, amp_call(backbone, getattr(backbone, name)))
-    if isinstance(backbone, LatentFlow) and backbone.name != "flowdcn":
-        backbone.net = torch.compile(backbone.net)
-        backbone.feature_chunk, backbone.feature_ckpt = 16, False
-        backbone.speed += ["compile", "feature_chunk16", "no_feature_checkpoint"]
-    elif isinstance(backbone, Edm2):
-        for net in (backbone.net, backbone.guide):
-            for m in net.modules():
-                if hasattr(m, "use_fp16"):
-                    m.use_fp16 = False
-                if type(m).__name__ == "Block" and getattr(m, "num_heads", 0):
-                    m.forward = edm2_sdpa_forward.__get__(m)
-        backbone.feature_chunk, backbone.decode_chunk = 8, 16
-        backbone.speed += ["sdpa", "feature_chunk8", "decode_chunk16"]
+    backbone.net = torch.compile(backbone.net)
+    backbone.feature_chunk, backbone.feature_ckpt = 16, False
+    backbone.speed = ["bf16_autocast", "tf32", "compile", "feature_chunk16", "no_feature_checkpoint", "fused_adam"]
 
 
 def speed_tag(backbone) -> list[str]:
     return list(getattr(backbone, "speed", []))
-
-
-def edm2_sdpa_forward(self, x, emb):
-    """third_party/edm2 training/networks_edm2.Block.forward with its attention through F.scaled_dot_product_attention (same
-    math, softmax(q.k / sqrt(c)) v); eval mode only (no dropout)."""
-    import training.networks_edm2 as ne
-    x = ne.resample(x, f=self.resample_filter, mode=self.resample_mode)
-    if self.flavor == "enc":
-        if self.conv_skip is not None:
-            x = self.conv_skip(x)
-        x = ne.normalize(x, dim=1)
-    y = self.conv_res0(ne.mp_silu(x))
-    c = self.emb_linear(emb, gain=self.emb_gain) + 1
-    y = ne.mp_silu(y * c.unsqueeze(2).unsqueeze(3).to(y.dtype))
-    y = self.conv_res1(y)
-    if self.flavor == "dec" and self.conv_skip is not None:
-        x = self.conv_skip(x)
-    x = ne.mp_sum(x, y, t=self.res_balance)
-    y = self.attn_qkv(x)
-    y = y.reshape(y.shape[0], self.num_heads, -1, 3, y.shape[2] * y.shape[3])
-    q, k, v = ne.normalize(y, dim=2).unbind(3)
-    y = torch.nn.functional.scaled_dot_product_attention(q.transpose(-1, -2), k.transpose(-1, -2), v.transpose(-1, -2)).transpose(-1, -2)
-    y = self.attn_proj(y.reshape(*x.shape))
-    x = ne.mp_sum(x, y, t=self.attn_balance)
-    if self.clip_act is not None:
-        x = x.clip_(-self.clip_act, self.clip_act)
-    return x
