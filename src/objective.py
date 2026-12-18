@@ -63,11 +63,10 @@ class DinoCost:
 
     def mmd(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         """mmd2 with the bank self-term computed once per bank tensor (the bank is constant; Directive T speedup)."""
-        key = (y.data_ptr(), tuple(y.shape), y.dtype)
-        if getattr(self, "_yy_key", None) != key:
+        if getattr(self, "_bank", None) is not y:  # the cached tensor is held, so its identity cannot be reused
             d, m = y.shape[1], len(y)
             kyy = (y @ y.T / d + 1) ** 3
-            self._yy, self._yy_key = ((kyy.sum() - kyy.trace()) / (m * (m - 1))).detach(), key
+            self._yy, self._bank = ((kyy.sum() - kyy.trace()) / (m * (m - 1))).detach(), y
         d, n = x.shape[1], len(x)
         kxx, kxy = (x @ x.T / d + 1) ** 3, (x @ y.T / d + 1) ** 3
         return (kxx.sum() - kxx.trace()) / (n * (n - 1)) + self._yy - 2 * kxy.mean()

@@ -43,53 +43,40 @@ if __name__ == "__main__":
     ap.add_argument("--relax", default="", help="comma list of conventions freed from the S2 tableau (src/relaxations.py): levels, consistency, x0_scale")
     ap.add_argument("--features", default="dino", help="feature network of the mmd / energy / feat_paired objectives: dino (default), vgg16, ssl_r18, inception, clip")
     ap.add_argument("--target", choices=shooting.TARGETS, default="reference", help="bank: reference (teacher samples, default) or data (real images)")
-    ap.add_argument("--checkpoints", default="", help="comma-separated steps at which to also save the running average (tableau path)")
-    ap.add_argument("--stop-c", type=float, help="convergence stopping rule (shooting.StopRule): stop when |g| <= c * floor at 3 consecutive "
-                                                "checks; --steps is then the safety cap (default 5000); space and --relax paths")
-    ap.add_argument("--stop-every", type=int, default=200, help="steps between convergence checks")
-    ap.add_argument("--stop-record", default="", help="comma list of larger c whose first trigger also saves the running average (<out>_c<c>.json)")
+    ap.add_argument("--checkpoints", default="", help="comma-separated steps at which to also save the running average (tableau and space paths)")
     budget = ap.add_mutually_exclusive_group()
-    budget.add_argument("--minutes", type=float, help="training time; default per backbone")
+    budget.add_argument("--minutes", type=float, help="wall-clock budget instead of steps (legacy; not for paper runs)")
     budget.add_argument("--steps", type=int)
     args = ap.parse_args()
     assert args.endpoint is None or (args.fixed_endpoint and args.space == "S2_full_history"), "--endpoint needs S2_full_history --fixed-endpoint"
     backbone = backbones.load(args.model)
-    stop, holder = None, {}
-    if args.stop_c is not None:
-        assert args.minutes is None, "--stop-c replaces the wall-clock budget"
-        stem = args.out.removesuffix(".json")
-
-        def snapshot(c, step):  # the running average is loaded in the parameters during a check
-            save = holder["save"]
-            save(f"{stem}_c{c:g}.json", dict(stop_snapshot=dict(c=c, step=step)))
-        stop = shooting.StopRule(args.stop_c, args.stop_every, cap=args.steps or 5000,
-                                 record=tuple(float(c) for c in args.stop_record.split(",") if c), on_trigger=snapshot)
-        args.steps = None
+    if isinstance(backbone, backbones.ImageBackbone):  # fixed budget for every image model, NFE and solver family
+        backbone.train_batch = shooting.BUDGET_BATCH
+        if args.minutes is None and args.steps is None:
+            args.steps = shooting.BUDGET_STEPS
+    checkpoints, stem = tuple(int(k) for k in args.checkpoints.split(",") if k), args.out.removesuffix(".json")
     if args.batch:
         backbone.train_batch = args.batch
     if args.relax:
         assert args.space is None and not (args.afs or args.fixed_endpoint or args.checkpoints), "--relax: its own path (S2 tableau + freed conventions)"
         free = tuple(args.relax.split(","))
         point = relaxations.RelaxedTableau.euler(backbone, args.nfe, free)
-        holder["save"] = lambda path, extra: tableau.save(path, **point.saved(), model=args.model, relaxations=list(free), **extra)
         summary = shooting.optimize(backbone, args.nfe, args.seed, point.groups(shooting.LR_GRID, shooting.LR_WEIGHTS),
                                     lambda z, y, grad=False: point.generate(backbone, z, y, grad), point.progress, args.minutes, args.steps,
-                                    args.objective, args.features, target=args.target, stop=stop)
+                                    args.objective, args.features, target=args.target)
         tableau.save(args.out, **point.saved(), model=args.model, relaxations=list(free), **summary)
     elif args.space is None:
         assert not args.fixed_endpoint, "--fixed-endpoint needs --space S1_restricted_history or S2_full_history"
-        stem = args.out.removesuffix(".json")
         save_at = lambda step, a, B: tableau.save(f"{stem}_step{step}.json", a, B, model=args.model, nfe=args.nfe, seed=args.seed, steps=step,  # noqa: E731
                                                   afs=args.afs, features=args.features, objective=args.objective, batch=backbone.train_batch)
         assert args.target == "reference", "--target data: --space path only"
         a, B, summary = shooting.learn(backbone, args.nfe, args.seed, args.minutes, args.steps, args.objective, args.afs, args.features,
-                                       tuple(int(k) for k in args.checkpoints.split(",") if k), save_at)
+                                       checkpoints, save_at)
         tableau.save(args.out, a, B, model=args.model, **summary)
     else:
-        assert not (args.afs or args.checkpoints or args.objective.startswith("lpips")), "tableau path only"
-        point = control_spaces.euler(args.space, backbone, args.nfe, args.fixed_endpoint, endpoint=args.endpoint)
-        holder["save"] = lambda path, extra: control_spaces.save(path, point, model=args.model, objective=args.objective, **extra)
+        assert not (args.afs or args.objective.startswith("lpips")), "tableau path only"
+        save_at = lambda step, point: control_spaces.save(f"{stem}_step{step}.json", point, model=args.model, nfe=args.nfe, seed=args.seed, steps=step)  # noqa: E731
         point, summary = shooting.learn_space(backbone, args.nfe, args.seed, args.space, args.minutes, args.steps, args.fixed_endpoint,
-                                              args.endpoint, args.objective, args.features, args.target, stop=stop, point=point)
+                                              args.endpoint, args.objective, args.features, args.target, checkpoints, save_at)
         control_spaces.save(args.out, point, model=args.model, **summary)
     print(args.out, summary)
