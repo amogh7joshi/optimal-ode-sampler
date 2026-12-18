@@ -41,13 +41,14 @@ def sources(a):
     dss_own = {"1.0 (unguided, official trainer)": {0: {"1.0": E / "transfer/dss_unguided_official_4steps_seed0_eval1p0.json",
                                                         "1.375": E / "transfer/dss_unguided_official_4steps_seed0_eval1p375.json",
                                                         "2.0": E / "step1/scores/sit_dss_official_n4_s0_50k.json"}}}
-    gd = Path(a.dss_guided) if a.dss_guided else E / "step2"
-    ld = Path(a.ld3) if a.ld3 else E / "step2"
+    gd = (ROOT / a.dss_guided) if a.dss_guided else E / "step2"
+    ld = (ROOT / a.ld3) if a.ld3 else E / "step2"
     adapter = lambda d, m: {t: {s: {g: d / f"sitcfg{p_(t)}_4steps_{m}_adapter_seed{s}_eval{p_(g)}.json" for g in EV} for s in (123, 124, 125)}  # noqa: E731
                             for t in ("1.375", "2.0")}
+    adapter_v2 = lambda d: {t: {s: {g: d / f"sitcfg{p_(t)}_4steps_dssv2_seed{s}_eval{p_(g)}.json" for g in EV} for s in (123, 124, 125)} for t in ("1.375", "2.0")}  # noqa: E731
     return [("ours", "Ours (MMD, paper solver, free endpoint)", "current src space path", ours),
             ("dss_own", "DSS, own recipe (official trainer, unguided)", "sit_xl2/grid/dss checkpoint, exact tableau conversion; 1 seed", dss_own),
-            ("dss_guided", "DSS, guided training (not the DSS recipe)", f"src adapter, {gd.relative_to(ROOT)}", adapter(gd, "dss")),
+            ("dss_guided", "DSS, guided training (not the DSS recipe)", f"src adapter, LB_DSS_RECIPE=paper (dss_paper_v2), {gd.relative_to(ROOT)}", adapter_v2(gd)),
             ("ld3", "LD3", f"src adapter, {ld.relative_to(ROOT)}", adapter(ld, "ld3"))]
 
 
