@@ -37,12 +37,13 @@ for model in ("sit", "edm2"):
                              fid10k=json.loads((M / f"results/experiments/endpoint/scores/{model}_N{n}_s{s}_A1_val10k.json").read_text())["fid"],
                              heldout_mmd=json.loads((M / f"results/experiments/latent_conventions/relax/base_{model}_N{n}_s{s}_A1_heldout.json").read_text())["heldout_mmd"]
                              if (M / f"results/experiments/latent_conventions/relax/base_{model}_N{n}_s{s}_A1_heldout.json").exists() else None))
-keys = ["model", "nfe", "seed", "c", "status", "steps", "fid10k", "heldout_mmd", "train_gpu_s", "check_gpu_s", "ratio_first", "ratio_median", "gpu", "method_version"]
+keys = ["model", "nfe", "seed", "c", "status", "steps", "fid10k", "heldout_mmd", "train_gpu_s", "check_gpu_s", "ratio_first", "ratio_median", "gpu", "method_version", "precision"]
 (E / "tracker").mkdir(exist_ok=True)
 with open(E / "tracker/stop_calibration.csv", "w", newline="") as f:
     w = csv.DictWriter(f, keys, extrasaction="ignore")
     w.writeheader()
     for r in rows:
+        r["precision"] = "previous path" if r["c"].startswith("old") else "bf16 defaults" + (" (since reverted for EDM2)" if r["model"] == "edm2" else "")
         w.writerow({k: (f"{v:.4g}" if isinstance(v, float) else v) for k, v in r.items()})
 for model in ("sit", "edm2"):
     for n in (4, 6):
