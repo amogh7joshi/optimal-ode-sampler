@@ -92,7 +92,8 @@ def main(model: str, nfe: int, seed: int, count: int, minutes: float | None) -> 
     scorer = Scorer(backbone)
     with torch.no_grad():
         for index in torch.arange(count).split(backbone.sample_batch):
-            scorer.update(backbone.pixels(sampler.rollout(backbone, *backbone.eval_inputs(index))))
+            z, y = backbone.eval_inputs(index)
+            scorer.update(backbone.pixels(sampler.rollout(backbone, z, y)), y)
     result["scores"] = scorer.result()
     out.write_text(json.dumps(result, indent=1))
     print("DONE", json.dumps({k: v for k, v in result.items() if k != "trace"}))

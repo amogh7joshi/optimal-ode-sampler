@@ -29,7 +29,7 @@ import endpoint
 from provenance import stamp
 
 LABEL_SEED, CLASSES = 20261215, 1000  # --labels random: torch.randint(1000, (count,), generator=manual_seed(LABEL_SEED))
-STATE = ("pool", "spatial", "dino", "features", "probs", "points")  # per-set statistics of the Scorers (metrics.py)
+STATE = ("pool", "spatial", "dino", "features", "probs", "clips", "points")  # per-set statistics of the Scorers (metrics.py)
 
 
 class Scorers:
@@ -44,9 +44,9 @@ class Scorers:
         for k, v in self.state[key].items():
             setattr(self.base, k, v)
 
-    def update(self, key, outputs):
+    def update(self, key, outputs, labels=None):
         self.swap(key)
-        self.base.update(outputs)
+        self.base.update(outputs, labels)
         self.state[key] = {k: getattr(self.base, k) for k in self.state[key]}
 
     def result(self, key) -> dict:
@@ -78,8 +78,8 @@ def main(model: str, sigmas: list[float], count: int, noise: str, dino: bool, ou
         keep = int((index < n_mmd).sum())
         for s, (x, d, k) in endpoint.truncated(bb, z, y, sigmas).items():
             nfe[s] = k
-            scorers.update(("raw", s), bb.outputs(x))
-            scorers.update(("den", s), bb.outputs(d))
+            scorers.update(("raw", s), bb.outputs(x), y)
+            scorers.update(("den", s), bb.outputs(d), y)
             if keep:
                 feats[("raw", s)].append(cost.features(bb, x[:keep]).double().cpu())
                 feats[("den", s)].append(cost.features(bb, d[:keep]).double().cpu())
