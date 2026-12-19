@@ -34,7 +34,7 @@ for ax, (n, o) in zip(axes, cells):
     ax.grid(axis="x", color="#eeeeee")
     ax.set_axisbelow(True)
 fig.supxlabel("captured squared gradient, relative to the random control (bars: 1 SE over 5 batch pairs)", fontsize=9, color=MUTED)
-axes[0].legend(frameon=False, loc="lower right", fontsize=7.5)
+fig.legend(*axes[0].get_legend_handles_labels(), frameon=False, loc="outside lower right", ncols=2, fontsize=8)
 fig.savefig(cd.E / "captured.png", dpi=160)
 
 cmap = LinearSegmentedColormap.from_list("d", ["#257de0", "#f0f0f0", "#ec4647"])
