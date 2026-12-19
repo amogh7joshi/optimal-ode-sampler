@@ -12,8 +12,8 @@ run() {  # name model costs wall control-pattern (SEED)
     --wrap "set -e; cd $R; export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True; $PY results/experiments/structured_operators/diagnose.py --model $2 --costs $3 --controls $controls --seeds 123 124 125 --out-names $names")
   echo "diag_$1 $j $sha" | tee -a $E/jobs.txt
 }
-run sit_4steps_mmd_s2 sit mmd,mse 00:50:00 converged_reruns/controls/sit_4steps_mmd_s2_freeendpoint_seedSEED.json
-run sit_4steps_latentmse_s2 sit mmd,mse 00:50:00 cfg_ablation/controls/g1.375_N4_mse_free_sSEED.json
+run sit_4steps_mmd_s2 sit mmd,mse 01:20:00 converged_reruns/controls/sit_4steps_mmd_s2_freeendpoint_seedSEED.json
+run sit_4steps_latentmse_s2 sit mmd,mse 01:20:00 cfg_ablation/controls/g1.375_N4_mse_free_sSEED.json
 run sit_6steps_mmd_s2 sit mmd 00:50:00 converged_reruns/controls/sit_6steps_mmd_s2_freeendpoint_seedSEED.json
-run edm2_4steps_mmd_s2 edm2 mmd 01:30:00 converged_reruns/controls/edm2_4steps_mmd_s2_freeendpoint_seedSEED.json
-run edm2_6steps_mmd_s2 edm2 mmd 01:50:00 converged_reruns/controls/edm2_6steps_mmd_s2_freeendpoint_seedSEED.json
+run edm2_4steps_mmd_s2 edm2 mmd 02:30:00 converged_reruns/controls/edm2_4steps_mmd_s2_freeendpoint_seedSEED.json
+run edm2_6steps_mmd_s2 edm2 mmd 03:00:00 converged_reruns/controls/edm2_6steps_mmd_s2_freeendpoint_seedSEED.json

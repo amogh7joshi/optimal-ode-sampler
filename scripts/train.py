@@ -28,6 +28,7 @@ import control_spaces
 import relaxations
 import relaxed_guidance
 import shooting
+import structured_weights
 import tableau
 
 if __name__ == "__main__":
@@ -46,6 +47,7 @@ if __name__ == "__main__":
     ap.add_argument("--features", default="dino", help="feature network of the mmd / energy / feat_paired objectives: dino (default), vgg16, ssl_r18, inception, clip")
     ap.add_argument("--target", choices=shooting.TARGETS, default="reference", help="bank: reference (teacher samples, default) or data (real images)")
     ap.add_argument("--relax-guidance", action="store_true", help="S2 with its own conditional / unconditional weight per entry (src/relaxed_guidance.py), from the S2 Euler start with E = 0")
+    ap.add_argument("--structured-weights", choices=structured_weights.BASES, help="S2 with one weight copy per latent projection of this basis (src/structured_weights.py), every copy from S2's start")
     ap.add_argument("--noise", type=float, help="tableau path: learn fresh-noise angles theta from this initial value (radians)")
     ap.add_argument("--checkpoints", default="", help="comma-separated steps at which to also save the running average (tableau and space paths)")
     budget = ap.add_mutually_exclusive_group()
@@ -61,7 +63,14 @@ if __name__ == "__main__":
     checkpoints, stem = tuple(int(k) for k in args.checkpoints.split(",") if k), args.out.removesuffix(".json")
     if args.batch:
         backbone.train_batch = args.batch
-    if args.relax_guidance:
+    if args.structured_weights:
+        assert args.space is None and not (args.relax_guidance or args.relax or args.afs or args.noise or args.fixed_endpoint or args.checkpoints), "--structured-weights: its own path"
+        point = structured_weights.S2Structured.euler(backbone, args.nfe, args.structured_weights, tuple(backbone.split("val")["noise"].shape[1:]))
+        summary = shooting.optimize(backbone, args.nfe, args.seed, point.groups(shooting.LR_GRID, shooting.LR_WEIGHTS),
+                                    lambda z, y, grad=False: point.generate(backbone, z, y, grad), point.progress, args.minutes, args.steps,
+                                    args.objective, args.features, target=args.target)
+        structured_weights.save(args.out, point, model=args.model, **summary)
+    elif args.relax_guidance:
         assert args.space is None and not (args.relax or args.afs or args.noise or args.fixed_endpoint or args.checkpoints), "--relax-guidance: its own path"
         point = relaxed_guidance.RelaxedGuidance.euler(backbone, args.nfe)
         summary = shooting.optimize(backbone, args.nfe, args.seed, point.groups(shooting.LR_GRID, shooting.LR_WEIGHTS),
