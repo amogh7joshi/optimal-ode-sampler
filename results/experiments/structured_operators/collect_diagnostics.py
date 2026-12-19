@@ -195,7 +195,9 @@ if __name__ == "__main__":
     with open(E / "tracker/op_diag.csv", "w", newline="") as f:
         w = csv.DictWriter(f, keys)
         w.writeheader()
-        w.writerows({k: f"{x:.4g}" if isinstance(x, float) else x for k, x in r.items()} for r in rows)
+        # no usable denominator where the full operator gradient is not resolved from zero: the fractions are left blank
+        shown = [{k: "" if k.startswith("fraction") and r["full_gradient_resolved"] == "no" else x for k, x in r.items()} for r in rows]
+        w.writerows({k: f"{x:.4g}" if isinstance(x, float) else x for k, x in r.items()} for r in shown)
     for r in rows:
         print(f"{r['model']:4s} N{r['nfe']} trained {r['trained_cost']} grad {r['gradient_cost']} {r['weights']} {r['basis']:18s} norm/floor {r['norm_over_floor']:5.1f} U {r['U']:.2e}±{r['U_se']:.0e} "
               f"rand {r['U_random']:.2e} excess z {r['excess'] / r['excess_se'] if r['excess_se'] else 0:+5.1f} frac {100 * r['fraction']:5.1f}±{100 * r['fraction_se']:.1f}% rand {100 * r['fraction_random']:5.1f}% "
