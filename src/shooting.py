@@ -43,7 +43,7 @@ class Recipe:
     """Training procedure. lr_scale multiplies LR_GRID and LR_WEIGHTS; schedule: constant, or cosine = linear warm-up over WARMUP of the
     steps, then cosine decay to 0; clip: scale a gradient whose total norm exceeds the median of the run's previous CLIP_WINDOW norms
     down to that median; ema: decay of the returned running average; ema_extra: further decays tracked on the same trajectory and handed
-    to on_average(decay, summary) with that average loaded; bank_size: None = bank.pt (2,000), else the first rows of bank10k.pt;
+    to on_average(decay, summary) with that average loaded; bank_size: None = bank.pt (2,000), else the first rows of the larger bank (load_bank);
     grad_floor: also report gradient_to_floor at the returned average."""
     lr_scale: float = 1.0
     schedule: str = "constant"
@@ -281,10 +281,10 @@ def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample
 
 
 def load_bank(backbone: Backbone, features: str = "dino", target: str = "reference", size: int | None = None) -> torch.Tensor:
-    """The stored feature bank; size: the first rows of the 10,000-sample bank (its first 2,000 are bank.pt; classes balanced per 1,000)."""
+    """The stored feature bank; size: the first rows of bank5k.pt (EDM2) or bank10k.pt (SiT), whose first 2,000 are bank.pt."""
     if size is None:
         return torch.load(backbone.data / bank_file(features, target)).to(backbone.device)
-    bank = torch.load(backbone.data / "bank10k.pt")
+    bank = torch.load(next(p for p in (backbone.data / "bank5k.pt", backbone.data / "bank10k.pt") if p.exists()))
     assert size <= len(bank), (size, len(bank))
     return bank[:size].to(backbone.device)
 
