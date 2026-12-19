@@ -245,6 +245,10 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | held-out J | Training cost evaluated on test noise not used in training | endpoint / cost studies | yes |
 | test noise / val noise / calib split | Noise draws kept apart: calib = training noises (seeds 123-125), val = best-iterate selection, test = held-out measurement | `data/training/`, `src/shooting.py` | yes |
 | bank | Stored teacher features (2000) the MMD compares to | `data/training/*/bank.pt` | yes |
+| gradient-to-floor ratio (`grad_floor`) | Norm of the training-cost gradient on 256 held-out noises divided by the norm pure sampling noise would give (8 parts); about 1 = no gradient left to follow | `src/shooting.py` (`gradient_to_floor`), tracker `hparam_screen` | yes |
+| training recipe (`recipe`) | The training procedure around the cost: batch size, learning-rate factor and schedule, Adam beta2, clipping, EMA decay, bank size | `src/shooting.py` (`Recipe`), `exp/hparam_tuning` | yes |
+| clip (median clipping) | A gradient longer than the median of the run's last 100 gradient norms is shortened to that median | `src/shooting.py` (`clip_to_median`) | yes |
+| `bank10k.pt`, `bank_heldout.pt` (SiT) | Teacher bank of 10,000 (first 2,000 = `bank.pt`); separate 2,000 teacher samples that no run trains on, for validation | `data/training/sit`, `exp/hparam_tuning/make_bank10k.py` | yes |
 | feature bank | Same, per feature network (`bank_<features>.pt`) | `src/shooting.py` | yes |
 | teacher | The slow accurate sampler (Heun 64 steps for EDM2, Euler 250 / Heun for flows, UniPC for GS-family) | `exp/edm2_img512`, `scripts/make_teacher_data.py` | yes |
 | `ref` / reference solver | Teacher samples from the same noise | `data/training/*/` | yes |
