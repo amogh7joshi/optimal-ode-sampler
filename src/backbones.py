@@ -46,6 +46,7 @@ class Backbone:
 
     a0, a_end = 80.0, 0.002
     train_batch, train_minutes, sample_batch = 32, 25.0, 125
+    micro = None  # largest batch differentiated in one graph (shooting.batch_backward); None: any
     tf32 = False  # TF32 matmuls; on for the large image nets, off for small ones whose training it stalls (2-D toys)
     dataset, device = "", "cuda"
 
@@ -128,6 +129,7 @@ class LatentFlow(ImageBackbone):
     sit_cfg<g> (g in SIT_GUIDANCES): SiT-XL/2 at guidance g with the teacher data of that guidance (sit_cfg1.375 = sit)."""
 
     a0, a_end = 1e4, 1e-5
+    micro = 32  # SiT: 54 GB
     dataset = "imagenet256"
 
     def __init__(self, name: str, guidance: float = 1.375):
@@ -142,7 +144,7 @@ class LatentFlow(ImageBackbone):
         self.net = (self.load_sit() if name == "sit" or name.startswith("sit_cfg") else self.load_flowdcn()).cuda().eval().requires_grad_(False)
         self.vae = AutoencoderKL.from_pretrained("stabilityai/sd-vae-ft-ema").cuda().eval().requires_grad_(False)
         if name == "flowdcn":
-            self.train_batch, self.train_minutes = 16, 24.0
+            self.train_batch, self.train_minutes, self.micro = 16, 24.0, 16
         else:
             self.train_minutes = 30.0
 
@@ -213,7 +215,7 @@ class LatentFlow(ImageBackbone):
 class Edm2(ImageBackbone):
     """EDM2-S ImageNet-512 latent diffusion with autoguidance-style guidance (guid-fid preset: w = 1.4)."""
 
-    feature_chunk, sample_batch = 2, 64
+    feature_chunk, sample_batch, micro = 2, 64, 32
     dataset = "imagenet512"
 
     def __init__(self, name: str, guidance: float = 1.4):

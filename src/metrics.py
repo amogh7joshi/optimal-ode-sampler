@@ -101,11 +101,15 @@ class ClipClasses:
 
 class ImageScorer:
     """Feed uint8 NCHW batches with update(), read all metrics with result(). References live in data/references/<dataset>.
-    Batches given with their ImageNet class labels are also scored by CLIP: clip_score (100 x mean cosine), clip_top1, clip_top5."""
+    Batches given with their ImageNet class labels are also scored by CLIP: clip_score (100 x mean cosine), clip_top1, clip_top5.
+    Precision / recall (k = 3, pool3) against the ADM reference images: ImageNet 256 the stored features of its 10,000 images, ImageNet
+    512 the stored features of 10,000 real ImageNet-train images (scripts/make_reference10k.py; ADM ships only 1,000 at 512)."""
 
     def __init__(self, backbone: backbones.ImageBackbone, dino: bool = True):
         self.folder = backbone.references
         self.adm = (self.folder / "fid_features.npy").exists()  # ImageNet 256 uses the full ADM protocol
+        self.known = self.folder / ("fid_features.npy" if self.adm else "real10k_features.npy")  # 10,000 real images each
+        self.manifold = self.known.exists()
         self.net = FeatureExtractorInceptionV3("inception-v3-compat", ["2048", "logits_unbiased"]).cuda().eval()
         self.clip, self.clips = None, []
         self.net.Mixed_6d.branch1x1.register_forward_hook(self.keep_spatial)
@@ -128,6 +132,7 @@ class ImageScorer:
             self.clips += [self.clip(x, y) for x, y in zip(images.split(64), labels.split(64))]
         if self.adm:
             self.spatial.update(self.tap)
+        if self.manifold:
             self.features.append(pool.float())
         if self.dino:
             for part in images.split(64):
@@ -144,12 +149,19 @@ class ImageScorer:
             out.update(clip_score=100 * cosine, clip_top1=top1, clip_top5=top5)
         if self.adm:
             out["sfid"] = frechet(*self.spatial.stats(), ref["mu_s"], ref["sigma_s"])
-            known = torch.from_numpy(np.load(self.folder / "fid_features.npy")).cuda()
-            out["precision"], out["recall"] = precision_recall(known, torch.cat(self.features))
+        if self.manifold:
+            out["precision"], out["recall"] = precision_recall(self.reference_features(), torch.cat(self.features))
+            out["precision_recall_references"] = 10000
         if self.dino:
             ref = np.load(self.folder / "dino.npz")
             out["fd_dinov2"] = frechet(*self.dino.stats(), ref["mu"], ref["sigma"])
         return out
+
+    def reference_features(self) -> torch.Tensor:
+        """pool3 features of the 10,000 real reference images."""
+        known = torch.from_numpy(np.load(self.known)).cuda()
+        assert known.shape == (10000, 2048), known.shape
+        return known
 
     def save_classes(self, scores: str | Path) -> dict[str, str]:
         """Write the CLIP metrics of each class next to the score JSON (<stem>_clip_classes.csv); {} without labels."""
