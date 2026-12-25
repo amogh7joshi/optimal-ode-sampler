@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import backbones
 import control_spaces
+import query_placement
 import relaxations
 import relaxed_guidance
 import shooting
@@ -52,6 +53,9 @@ if __name__ == "__main__":
     ap.add_argument("--structured-weights", choices=structured_weights.BASES, help="S2 with one weight copy per latent projection of this basis (src/structured_weights.py), every copy from S2's start")
     ap.add_argument("--noise", type=float, help="tableau path: learn fresh-noise angles theta from this initial value (radians)")
     ap.add_argument("--checkpoints", default="", help="comma-separated steps at which to also save the running average (tableau and space paths)")
+    ap.add_argument("--query-place", choices=query_placement.MODES, help="S2 with its first network call moved (src/query_placement.py); fixed needs --query-tau and --query-c")
+    ap.add_argument("--query-tau", type=float, help="fixed: noise level of the first call")
+    ap.add_argument("--query-c", type=float, default=1.0, help="fixed: scale of the first call's state")
     ap.add_argument("--recipe-v2", action="store_true", help="the fixed training recipe of every paper run (shooting.RECIPE_V2): batch 64 x 750 steps, cosine, beta2 0.99, bank 5,000, EMA 0.99, 1x learning rate")
     ap.add_argument("--lr-scale", type=float, default=1.0, help="factor on both learning rates")
     ap.add_argument("--schedule", choices=("constant", "cosine"), default="constant", help="cosine: 5%% linear warm-up, then cosine decay to 0")
@@ -80,7 +84,14 @@ if __name__ == "__main__":
     if args.recipe_v2:
         backbone.train_batch, args.steps, recipe = shooting.RECIPE_V2_BATCH, shooting.RECIPE_V2_STEPS, shooting.RECIPE_V2
     assert not recipe.ema_extra or args.space, "--ema-extra: --space path only"
-    if args.structured_weights:
+    if args.query_place:
+        assert args.space is None and not (args.structured_weights or args.relax_guidance or args.relax or args.afs or args.noise or args.fixed_endpoint or args.checkpoints), "--query-place: its own path"
+        point = query_placement.QueryPlaced.euler(backbone, args.nfe, args.query_place, args.query_tau, args.query_c)
+        summary = shooting.optimize(backbone, args.nfe, args.seed, point.groups(shooting.LR_GRID, shooting.LR_WEIGHTS),
+                                    lambda z, y, grad=False: point.generate(backbone, z, y, grad), point.progress, args.minutes, args.steps,
+                                    args.objective, args.features, target=args.target, recipe=recipe, project=point.project)
+        query_placement.save(args.out, point, model=args.model, **summary)
+    elif args.structured_weights:
         assert args.space is None and not (args.relax_guidance or args.relax or args.afs or args.noise or args.fixed_endpoint or args.checkpoints), "--structured-weights: its own path"
         point = structured_weights.S2Structured.euler(backbone, args.nfe, args.structured_weights, tuple(backbone.split("val")["noise"].shape[1:]))
         summary = shooting.optimize(backbone, args.nfe, args.seed, point.groups(shooting.LR_GRID, shooting.LR_WEIGHTS),

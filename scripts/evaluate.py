@@ -33,6 +33,7 @@ import control_spaces
 import endpoint
 import image_pack
 import learned_baselines
+import query_placement
 import relaxed_guidance
 import structured_weights
 import tableau
@@ -45,6 +46,9 @@ def sampler(backbone: backbones.Backbone, control: str | None, solver: str | Non
     """(fn(z, y) -> samples, nfe) of a control (a tableau, or an official sampler) or of a baseline solver."""
     if control and json.loads(Path(control).read_text()).get("space") == relaxed_guidance.NAME:
         point = relaxed_guidance.restore(json.loads(Path(control).read_text()), torch.float32, backbone.device)
+        return (lambda z, y: point.generate(backbone, z, y)), point.n
+    if control and json.loads(Path(control).read_text()).get("space") == query_placement.NAME:
+        point = query_placement.restore(json.loads(Path(control).read_text()), backbone.device)
         return (lambda z, y: point.generate(backbone, z, y)), point.n
     if control and json.loads(Path(control).read_text()).get("space") == structured_weights.NAME:
         point = structured_weights.restore(json.loads(Path(control).read_text()), backbone.device)

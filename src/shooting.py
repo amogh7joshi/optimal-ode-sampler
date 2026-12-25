@@ -184,7 +184,7 @@ def split_lpips(backbone: Backbone, perceptual, sample, data: dict) -> float:
 
 def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample, progress, minutes: float | None, steps: int | None,
              terminal: str = "mmd", features: str = "dino", checkpoint_steps: tuple = (), on_checkpoint=None,
-             target: str = "reference", recipe: Recipe = Recipe(), on_average=None) -> dict:
+             target: str = "reference", recipe: Recipe = Recipe(), on_average=None, project=None) -> dict:
     """Adam on the parameter groups through sample(z, y, grad); leaves the running average in the parameters.
     terminal: the objective (module doc); the summary carries objective=<terminal> for every objective but mmd, and
     features=<name> for a feature network other than dino. on_checkpoint(step): called at each step in checkpoint_steps with
@@ -249,6 +249,8 @@ def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample
             loss.backward()
         norms.append(clip_to_median(params, norms, recipe.clip))
         opt.step()
+        if project is not None:  # bounded coordinates back into their set (query_placement)
+            project()
         now = [p.detach().clone() for p in params]
         averages = {d: now if avg is None else [d * e + (1 - d) * p for e, p in zip(avg, now)] for d, avg in averages.items()}
         step += 1

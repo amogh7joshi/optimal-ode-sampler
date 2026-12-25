@@ -66,10 +66,11 @@ def ddim(grid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def rollout(denoise: Callable, z: torch.Tensor, a: torch.Tensor, B: torch.Tensor, grad: bool = False, s: torch.Tensor | None = None,
-            afs: bool = False, theta: torch.Tensor | None = None, xi: list[torch.Tensor] | None = None) -> torch.Tensor:
+            afs: bool = False, theta: torch.Tensor | None = None, xi: list[torch.Tensor] | None = None, query: tuple | None = None) -> torch.Tensor:
     """Run the tableau from unit noise z, stage k evaluating at level s[k] (default a[k]). With grad=True every network
     call is checkpointed. afs: stage 0 is the analytical first step (afs_denoise), so B.shape[1] - 1 network calls.
-    theta [N], xi (N tensors like z): fresh noise of stages 1..N (module doc)."""
+    theta [N], xi (N tensors like z): fresh noise of stages 1..N (module doc).
+    query (C, level): the first call is made on C z at that level instead of a_0 z at s_0 (query_placement.py); later stages unchanged."""
     s = a if s is None else s
     assert theta is None or (xi is not None and not afs), "theta needs xi and no afs"
     outs = []
@@ -82,7 +83,10 @@ def rollout(denoise: Callable, z: torch.Tensor, a: torch.Tensor, B: torch.Tensor
         if k == 0 and afs:
             outs.append(afs_denoise(u, s[0]))
             continue
-        outs.append(checkpoint(denoise, u, s[k], use_reentrant=False) if grad else denoise(u, s[k]))
+        level = s[k]
+        if k == 0 and query is not None:
+            u, level = query[0] * z, query[1]
+        outs.append(checkpoint(denoise, u, level, use_reentrant=False) if grad else denoise(u, level))
 
 
 def fresh_noise(z: torch.Tensor, n: int) -> list[torch.Tensor]:
