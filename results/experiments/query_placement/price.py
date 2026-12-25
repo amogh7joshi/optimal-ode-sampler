@@ -3,6 +3,7 @@ Coordinates at S2: r (t(tau) = t_0 + r (t_1 - t_0), one-sided r >= 0), c, dr_1..
 python price.py --model sit --nfe 4   -> prices/<model>_<nfe>.json"""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -16,7 +17,7 @@ import tableau  # noqa: E402
 from provenance import stamp  # noqa: E402
 from query_placement import flow_time  # noqa: E402
 
-M = Path("/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments")
+M = Path(os.environ.get("OC_EXPERIMENTS", "/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler/results/experiments"))  # another cluster: its results folder
 BATCHES, BATCH, N_FD, TRUST = 10, 32, 64, 0.01
 STEP = dict(r=0.05, other=0.02)  # finite-difference steps: large against the fp32 rounding of a sample (~5e-4 relative)
 
