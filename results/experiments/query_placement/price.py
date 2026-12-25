@@ -51,7 +51,7 @@ def one_sided_price(g, G, delta):
     return best(every[1:])[0] if len(every) > 1 else 0.0
 
 
-def main(model: str, nfe: int) -> None:
+def main(model: str, nfe: int, chunk: int = 32) -> None:
     bb = backbones.load(model, fast=False)
     endpoint.strict(bb)
     dev, data, cost = bb.device, bb.split("test"), bb.cost()
@@ -65,8 +65,14 @@ def main(model: str, nfe: int) -> None:
         for b in range(BATCHES):
             i = slice(b * BATCH, (b + 1) * BATCH)
             theta = torch.zeros(nfe + 2, dtype=torch.float64, device=dev, requires_grad=True)
-            loss = cost.mmd(cost.features(bb, sampler(bb, a, B, theta)(z[i], y[i], True), grad=True).double(), bank)
-            grads.append(torch.autograd.grad(loss, theta)[0])
+            parts = list(zip(z[i].split(chunk), y[i].split(chunk)))
+            with torch.no_grad():
+                f = torch.cat([cost.features(bb, sampler(bb, a, B, theta)(u, v)) for u, v in parts]).double()
+            loss = cost.mmd(f.requires_grad_(), bank)
+            total = torch.zeros_like(theta)  # exact gradient of the batch, chunk samples at a time (as shooting.batch_backward)
+            for (u, v), w in zip(parts, torch.autograd.grad(loss, f)[0].split(chunk)):
+                total += torch.autograd.grad((cost.features(bb, sampler(bb, a, B, theta)(u, v, True), grad=True).double() * w).sum(), theta)[0]
+            grads.append(total)
             J.append(float(loss.detach()))
         gb = torch.stack(grads)
         g, se = gb.mean(0), gb.std(0) / BATCHES ** 0.5
@@ -98,4 +104,5 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--nfe", type=int, required=True)
+    ap.add_argument("--chunk", type=int, default=32, help="samples differentiated at once (16 on a 48 GB card)")
     main(**vars(ap.parse_args()))
