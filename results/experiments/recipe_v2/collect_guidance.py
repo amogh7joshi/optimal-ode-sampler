@@ -14,12 +14,13 @@ mean = lambda d, k: st.mean(d[k])  # noqa: E731
 for arm, label in (("s4", "S4"), ("relaxedguidance", "relaxed guidance")):
     x = load(arm, "1.375")
     i = next((i for i in range(1, len(GS)) if mean(curve[GS[i]], "recall") <= mean(x, "recall")), None)
-    if i is None:
-        i, w = len(GS) - 1, 1.0
+    reached = i is not None
+    if not reached:  # the rule: S2 never has the arm's recall, so compare at S2's lowest recall
+        i, w = min(range(1, len(GS)), key=lambda j: mean(curve[GS[j]], "recall")), 1.0
     else:
         a, b = (mean(curve[GS[j]], "recall") for j in (i - 1, i))
         w = (a - mean(x, "recall")) / (a - b)
-    out = dict(arm=label, matched_guidance=(1 - w) * float(GS[i - 1]) + w * float(GS[i]), recall_reached=mean(curve[GS[-1]], "recall") <= mean(x, "recall"),
+    out = dict(arm=label, matched_guidance=(1 - w) * float(GS[i - 1]) + w * float(GS[i]), recall_reached=reached,
                s2_best_fid=min((mean(curve[g], "fid"), g) for g in GS))
     for k in K:
         m = [(1 - w) * p + w * q for p, q in zip(curve[GS[i - 1]][k], curve[GS[i]][k])]
