@@ -13,6 +13,7 @@ python scripts/evaluate.py --model edm2 --control CONTROL.json --noise val --cou
 Image scores always hold FID, IS (mean and sd over splits of 5,000) and, on the class-conditional ImageNet models, the CLIP class
 metrics (clip_score, clip_top1, clip_top5; per-class means in <out stem>_clip_classes.csv), all from the same samples.
 --solver reference: the reference solver of src/endpoint.py (Euler-250 for flows, Heun-64 for EDM2).
+--solver published: the preset's own sampler (edm2_uncond_autog: edm_sampler of the EDM2 repo, 32 Heun steps, 63 calls), TF32 off as there.
 --start-index I: score samples I .. I + count - 1 only (one shard; keep them with --pack and score the union with score_images.py).
 
 A control without a tableau (AMED, from train_baseline.py) is sampled by its official sampler; a control of a space
@@ -61,6 +62,9 @@ def sampler(backbone: backbones.Backbone, control: str | None, solver: str | Non
             torch.backends.cuda.matmul.allow_tf32 = False  # as scripts/reference_endpoint.py
         end = backbone.a_end
         return (lambda z, y: endpoint.truncated(backbone, z, y, [end])[end][0]), endpoint.reference_solver(backbone)["nfe_full"]
+    if solver == "published":
+        torch.backends.cuda.matmul.allow_tf32 = False  # as generate_images.py
+        return (lambda z, y: backbone.published(z)), 63
     if control and "a" not in saved:
         return learned_baselines.sampler(saved, backbone), saved["nfe"]
     a, B, meta = tableau.load(control, backbone.device) if control else (*baselines.baseline(solver, nfe, backbone), {})
@@ -112,7 +116,7 @@ if __name__ == "__main__":
     ap.add_argument("--model", choices=backbones.BACKBONES, required=True)
     what = ap.add_mutually_exclusive_group(required=True)
     what.add_argument("--control", help="control JSON written by train.py or train_baseline.py")
-    what.add_argument("--solver", help="baseline name, see baselines.py (needs --nfe), or reference")
+    what.add_argument("--solver", help="baseline name, see baselines.py (needs --nfe), reference or published")
     ap.add_argument("--nfe", type=int)
     ap.add_argument("--count", type=int, default=50000)
     ap.add_argument("--start-index", type=int, default=0, help="first sample index (shards)")

@@ -276,6 +276,7 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | SiT-XL/2 (`sit`, `sit_cfg<g>`) | ImageNet-256 flow model in latent space; CFG g = 1.0 / 1.375 / 2.0 / 3.0 | `src/backbones.py`, `CLAUDE.md` | yes |
 | FlowDCN (`flowdcn`, `fdcn`) | ImageNet-256 flow model (FlowDCN-XL) | `exp/flowdcn`, tracker | yes |
 | EDM2-S (`edm2`, `edm2_img512`) | EDM2 small, ImageNet-512 latent diffusion | `exp/edm2_img512`, tracker | yes |
+| `edm2_uncond_autog` | Unconditional EDM2-S, ImageNet-512, autoguided by a less-trained unconditional XS at weight 2.85 (published preset edm2-img512-s-uncond-autog-fid); "published" = its own 32-step Heun sampler, 63 guided evaluations | `src/backbones.py`, `exp/uncond_autog` | yes |
 | EDM (`cifar10`, `ffhq`, `afhqv2`; `edm_cifar`, `edm_ffhq_afhq`) | Pixel-space EDM models on CIFAR-10 (32 px), FFHQ and AFHQv2 (64 px), unconditional | tracker, `exp/pixel_gap` | yes |
 | DiT-XL/2 (`dit_xl2`) | Diffusion transformer, ImageNet-256 | `exp/dit_xl2` | archive |
 | SD1.5 / COCO (`sd15_coco`) | Stable Diffusion 1.5 on COCO; no results kept | `exp/sd15_coco` | archive |

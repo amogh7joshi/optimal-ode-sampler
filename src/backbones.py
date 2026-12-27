@@ -217,15 +217,16 @@ class Edm2(ImageBackbone):
 
     feature_chunk, sample_batch, micro = 2, 64, 32
     dataset = "imagenet512"
+    main_file, guide_file = "edm2-img512-s-2147483-0.025.pkl", "edm2-img512-xs-uncond-2147483-0.025.pkl"
 
     def __init__(self, name: str, guidance: float = 1.4):
         super().__init__(name)
         os.environ.setdefault("DNNLIB_CACHE_DIR", str(WEIGHTS / "edm2" / "cache"))
         sys.modules.setdefault("flash_attn", None)
         sys.path.insert(0, str(THIRD_PARTY / "edm2"))
-        with open(WEIGHTS / "edm2" / "edm2-img512-s-2147483-0.025.pkl", "rb") as f:
+        with open(WEIGHTS / "edm2" / self.main_file, "rb") as f:
             main = pickle.load(f)
-        with open(WEIGHTS / "edm2" / "edm2-img512-xs-uncond-2147483-0.025.pkl", "rb") as f:
+        with open(WEIGHTS / "edm2" / self.guide_file, "rb") as f:
             self.guide = pickle.load(f)["ema"].cuda().requires_grad_(False)
         self.net, self.guidance, self.encoder = main["ema"].cuda().requires_grad_(False), guidance, main["encoder"]
         self.encoder.init("cuda")
@@ -255,6 +256,38 @@ class Edm2(ImageBackbone):
     def val_inputs(self, index):
         """Per-seed noise and class of seeds VAL_SEED + index (final_ours/edm2 val10k: 9000000-9009999)."""
         return seeded_normal(index + VAL_SEED, (4, 64, 64), classes=1000)
+
+
+class Edm2Uncond(Edm2):
+    """Unconditional EDM2-S ImageNet-512, autoguided by a less-trained unconditional XS: the published preset
+    edm2-img512-s-uncond-autog-fid (w = 2.85), used as is. No labels: every y is None. One guided evaluation = main + guiding net."""
+
+    preset = "edm2-img512-s-uncond-autog-fid"
+    main_file, guide_file = "edm2-img512-s-uncond-2147483-0.070.pkl", "edm2-img512-xs-uncond-0134217-0.110.pkl"
+
+    def __init__(self, name: str, guidance: float = 2.85):
+        super().__init__(name, guidance)
+
+    def denoise(self, u, sigma, y=None):
+        return self.guide(u, sigma, None).float().lerp(self.net(u, sigma, None).float(), self.guidance)
+
+    def denoise_parts(self, u, sigma, y=None):
+        guide, main = self.guide(u, sigma, None).float(), self.net(u, sigma, None).float()
+        return guide.lerp(main, self.guidance), main - guide
+
+    def published(self, z):
+        """Samples of the preset's own sampler: edm_sampler of third_party/edm2/generate_images.py at its defaults (32 Heun steps,
+        63 guided evaluations)."""
+        from generate_images import edm_sampler
+
+        return edm_sampler(self.net, z, None, self.guide, guidance=self.guidance)
+
+    def eval_inputs(self, index):
+        """The noise generate_images.py draws for seeds = index."""
+        return seeded_normal(index, (4, 64, 64))
+
+    def val_inputs(self, index):
+        return seeded_normal(index + VAL_SEED, (4, 64, 64))
 
 
 class PixelEdm(ImageBackbone):
@@ -357,7 +390,7 @@ class Toy2D(Backbone):
 
 
 TOY_DATASETS = ("moons", "eight_gaussians", "checkerboard", "two_spirals")
-BACKBONES = dict(sit=LatentFlow, flowdcn=LatentFlow, edm2=Edm2, cifar10=PixelEdm, ffhq=PixelEdm, afhqv2=PixelEdm)
+BACKBONES = dict(sit=LatentFlow, flowdcn=LatentFlow, edm2=Edm2, edm2_uncond_autog=Edm2Uncond, cifar10=PixelEdm, ffhq=PixelEdm, afhqv2=PixelEdm)
 BACKBONES.update({f"toy_{d}_{m}": Toy2D for d in TOY_DATASETS for m in ("flow", "diffusion")})
 BACKBONES.update({f"sit_cfg{g}": LatentFlow for g in SIT_GUIDANCES})
 
