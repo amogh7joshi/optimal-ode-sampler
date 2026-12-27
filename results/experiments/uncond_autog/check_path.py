@@ -4,7 +4,7 @@ python results/experiments/uncond_autog/check_path.py --out OUT.json [--count 16
 One teacher batch (seeds 0..count-1): latents and uint8 images of generate_images.py (preset arguments read from its config_presets, its own
 noise, sampler and decoder) against our path: backbone.eval_inputs noise, backbone.denoise with y = None, the Heun loop of
 src/endpoint.py at 32 steps, backbone.outputs. Ours is run with TF32 off (as generate_images.py) and on (our setting for J2 / J3).
-Also: the guided denoiser alone on identical inputs, and the calls counted at each network (nominal 63 + 63).
+Also: the guided denoiser alone on identical inputs, how much of the gap is the fp32 rounding of the noise levels, and the calls counted at each network (nominal 63 + 63).
 """
 import argparse
 import json
@@ -54,6 +54,17 @@ def main(out: str, count: int, panel: str | None) -> None:
         x = endpoint.heun_truncated(bb, z, None, [bb.a_end], steps=32)[bb.a_end][1]  # D at sigma_min = the Euler step to 0
         result[f"ours_tf32_{'on' if tf32 else 'off'}"] = dict(calls=dict(calls), latents=gap(x, seen["latents"]), images_uint8=gap(bb.outputs(x), theirs.images))
     torch.backends.cuda.matmul.allow_tf32 = False
+    # What is the gap of our Heun loop? Our grid is computed in fp64 and rounded, theirs in fp32 (levels differ by ~1e-7 relative).
+    r = 1 / 7
+    i = torch.arange(32, dtype=torch.float32, device="cuda")
+    grid = (80 ** r + i / 31 * (0.002 ** r - 80 ** r)) ** 7
+    ours = torch.tensor(bb.grid(31), dtype=torch.float32, device="cuda")
+    result["grid_max_relative_difference"] = float((grid / ours - 1).abs().max())
+    bb.grid = lambda n: grid.cpu().numpy()  # exactly the levels of generate_images.py
+    x2 = endpoint.heun_truncated(bb, z, None, [float(grid[-1])], steps=32)[float(grid[-1])][1]
+    result["ours_with_their_grid"] = gap(x2, seen["latents"])
+    result["theirs_with_noise_changed_by_1e-6_relative"] = gap(bb.published(z * (1 + 1e-6)), seen["latents"])
+    result["ours_per_image_max_abs"] = (x - seen["latents"]).abs().flatten(1).max(1).values.tolist()
     result["published_method"] = gap(bb.published(z), seen["latents"])  # what evaluate.py --solver published samples
     result["denoiser"] = {}
     for sigma in (80.0, 5.0, 0.5, 0.002):
