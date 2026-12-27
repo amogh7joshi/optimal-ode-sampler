@@ -1,5 +1,5 @@
 #!/bin/bash
-# Directive I. usage: submit.sh prices | train "4 6" ["learned rows"]     (from the worktree root, after committing)
+# Directives I and N. usage: submit.sh prices | train "4 6" ["learned rows fixed fixedsum full"] ["sit edm2"]     (from the worktree root, after committing)
 set -e
 git diff --quiet HEAD || { echo "commit first"; exit 1; }
 M=/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler; E=$M/results/experiments/query_placement; sha=$(git rev-parse --short HEAD); R=$M/.claude/run-snapshots/$sha
@@ -13,8 +13,9 @@ job() {  # name wall command
 case $1 in
 prices) for m in sit edm2; do for n in 3 4 5 6; do job price_${m}_$n 01:00:00 "$PY results/experiments/query_placement/price.py --model $m --nfe $n"; done; done;;
 train)
-  for m in sit edm2; do for n in $2; do for a in ${3:-learned rows}; do for s in 123 124 125; do
-    case $a in learned) arm=queryplacement; f="--query-place learned";; rows) arm=freerowsums; f="--relax consistency";; esac
+  for m in ${4:-sit edm2}; do for n in $2; do for a in ${3:-learned rows}; do for s in 123 124 125; do
+    case $a in learned) arm=queryplacement; f="--query-place learned";; rows) arm=freerowsums; f="--relax consistency";;
+      fixed) arm=fixedafs; f="--fixed-first-step sum_fixed";; fixedsum) arm=fixedafs_firstsum; f="--fixed-first-step sum_free";; full) arm=fullfirststep; f="--query-place learned --free-rows";; esac
     case $m$n in sit3) w=01:35:00;; sit4) w=01:50:00;; sit5) w=02:10:00;; sit6) w=02:25:00;; edm2[345]) w=03:25:00;; edm26) w=03:45:00;; esac
     x=${m}_${n}steps_mmd_${arm}_seed$s; c=$E/controls/$x.json
     job $x $w "[ -f $c ] || $PY scripts/train.py --model $m --nfe $n --seed $s $f --recipe-v2 --out $c; $PY scripts/evaluate.py --model $m --control $c --out $E/scores/${x}_50k.json; \
