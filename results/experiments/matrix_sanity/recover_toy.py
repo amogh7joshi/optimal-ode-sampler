@@ -44,7 +44,7 @@ def official(solver: str, mix: Mixture, z: torch.Tensor) -> torch.Tensor:
     net.sigma_min, net.sigma_max = 0.002, 80.0
     name, kw = dict(euler=("euler_sampler", {}), heun=("heun_sampler", {}), dpmpp2m=("dpm_pp_sampler", dict(max_order=2, predict_x0=True, lower_order_final=True))).get(
         solver, ("ipndm_sampler", dict(max_order=classical.ORDER.get(solver))))
-    return getattr(solvers, name)(net, z, num_steps=len(L), sigma_min=0.002, sigma_max=80.0, t_steps=L, **kw)
+    return getattr(solvers, name)(net, z, num_steps=len(L), sigma_min=0.002, sigma_max=80.0, t_steps=L, **kw).reshape(z.shape)  # dpm_pp_sampler adds image dimensions
 
 
 class Fit:
