@@ -52,7 +52,7 @@ def price_figures(table, out):
         for j, prior in enumerate(PRIOR):
             a = ax[i, j]
             for q, (s, (name, c, m)) in enumerate(RELAX.items()):
-                t = sorted((r for r in t64 if (r["prior"], r["cost"], r["relaxation"]) == (prior, cost, s)), key=lambda r: r["nfe"])
+                t = sorted((r for r in t64 if (r["prior"], r["cost"], r["relaxation"]) == (prior, cost, s) and not r["violation"]), key=lambda r: r["nfe"])
                 a.plot([r["nfe"] + 0.09 * (q - 2) for r in t], [100 * r["realized_rel"] for r in t], color=c, marker=m, ms=7, lw=2, mec="white", mew=0.8, label=name)
             a.set(title=f"{COST[cost]}, {PRIOR[prior]}", xticks=[2, 3, 4, 6, 8])
             if i == 1:
@@ -60,6 +60,7 @@ def price_figures(table, out):
             if j == 0:
                 a.set_ylabel("Realized decrease (% of base cost)")
     fig.legend(*ax[0, 0].get_legend_handles_labels(), loc="outside lower center", ncols=5)
+    fig.suptitle("Realized decrease of the optimal cost, d = 64 (failed optimizations, relaxed above base, are left out)", fontsize=11)
     fig.savefig(out / "fig4_realized_vs_nfe.png")
     plt.close(fig)
 
