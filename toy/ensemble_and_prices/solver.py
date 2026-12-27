@@ -8,6 +8,8 @@ Base pins: sigma_N = SIGMA_MIN, tau_0 = sigma_0 and c = 1, rho = 0, eps = 0. Eve
 theta = [log sigma_1..sigma_{N-1} | w_kj, j < k (the diagonal follows from the row sum) | freed coordinates], where the freed block is
   endpoint   : log(sigma_N / SIGMA_MIN)
   placement  : log(tau_0 / sigma_0), log c
+  placement_analytic: log(tau_0 / sigma_0) with c = tau_0 / sigma_0, the analytic rule D(x_0, sigma_0) = 0 for the query point
+  analytic_first    : log(tau / sigma_0): a call-free step x_0 -> (tau / sigma_0) x_0 (D = 0), then the base solver with N calls from tau
   first_sum  : rho_0
   all_sums   : rho_0..rho_{N-1}
   full_linear: rho_0..rho_{N-1}, eps_0..eps_{N-1}
@@ -21,7 +23,7 @@ import torch
 torch.set_default_dtype(torch.float64)
 SIGMA_0, SIGMA_MIN = 80.0, 0.002
 FREED = dict(base=(), endpoint=("end",), placement=("tau", "c"), first_sum=("rho0",), all_sums=("rho",), full_linear=("rho", "eps"),
-             positions=("end", "tau", "c"))
+             positions=("end", "tau", "c"), placement_analytic=("tau_rule",), analytic_first=("tau_step",))
 RELAXATIONS = ("endpoint", "placement", "first_sum", "all_sums", "full_linear")
 
 
@@ -71,10 +73,15 @@ class Family:
         get = lambda f, m: th[..., self.block[f]] if f in self.block else th.new_zeros(*batch, m)  # noqa: E731
         s0 = th.new_full((*batch, 1), SIGMA_0)
         sigma = torch.cat([s0, th[..., : n - 1].exp(), SIGMA_MIN * get("end", 1).exp()], -1)
+        rule, step = get("tau_rule", 1), get("tau_step", 1)
+        sigma = torch.cat([sigma[..., :1] * step.exp(), sigma[..., 1:]], -1)
+        eps = get("eps", n)
+        if "tau_step" in self.block:
+            eps = torch.cat([step.exp() - 1, eps[..., 1:]], -1)
         rho = torch.cat([get("rho0", 1), th.new_zeros(*batch, n - 1)], -1) if "rho0" in self.block else get("rho", n)
         w = torch.einsum("...p,pkj->...kj", th[..., n - 1: self.n_shared], self.W) + torch.diag_embed(1 + rho)
-        return dict(sigma=sigma, b=(sigma[..., 1:] - sigma[..., :-1])[..., None] * w, eps=get("eps", n),
-                    tau0=SIGMA_0 * get("tau", 1)[..., 0].exp(), c=get("c", 1)[..., 0].exp(), rho=rho, w=w)
+        return dict(sigma=sigma, b=(sigma[..., 1:] - sigma[..., :-1])[..., None] * w, eps=eps,
+                    tau0=SIGMA_0 * (get("tau", 1) + rule + step)[..., 0].exp(), c=(get("c", 1) + rule + step)[..., 0].exp(), rho=rho, w=w)
 
 
 def rollout(p: dict, x0: torch.Tensor, velocity, states: bool = False):

@@ -41,8 +41,8 @@ def half_newton(g, H, cut=1e-10):
     return float(0.5 * ((V.T @ g)[keep] ** 2 / e[keep].abs()).sum()), bool((e[keep] < 0).any())
 
 
-def prices_at(prior, d, cost, n, space, base_theta):
-    P = Problem(d, cost, n, space, prior)
+def prices_at(prior, d, cost, n, space, base_theta, problem=Problem):
+    P = problem(d, cost, n, space, prior)
     m = P.fam.n_shared
     th = torch.cat([base_theta, torch.zeros(P.fam.size - m)])
     g, H = grad(P.cost)(th), hessian(P.cost)(th)
@@ -55,7 +55,7 @@ def prices_at(prior, d, cost, n, space, base_theta):
     X = V[:, keep].T @ Hsf
     schur = X.T @ (X / e[keep][:, None])
     value_log, _ = half_newton(gf, Hff - schur)
-    logs = torch.tensor([q in ("end", "tau", "c") for q in P.fam.names[m:]])
+    logs = torch.tensor([q in ("end", "tau", "c", "tau_rule", "tau_step") for q in P.fam.names[m:]])
     Hff = Hff - torch.diag(gf * logs)  # solver.py uses log(q / pin); d2J/d(q/pin)2 = J_ll - J_l at the pin
     frozen, bad_f = half_newton(gf, Hff)
     value, bad_v = half_newton(gf, Hff - schur)
@@ -64,6 +64,7 @@ def prices_at(prior, d, cost, n, space, base_theta):
     gauss = float(((U[:, s > 1e-9 * s[0]].T @ r) ** 2).sum())
     out = dict(first=0.01 * float(gf.norm()), frozen=frozen, value=value, value_log=value_log, gauss=gauss, frozen_indefinite=bad_f, value_indefinite=bad_v,
                shared_grad=float(g[:m].norm()), multipliers={k: float(v) for k, v in zip(P.fam.names[m:], gf)})
+    out["decrement_base"] = float(0.5 * ((V[:, keep].T @ g[:m]) ** 2 / e[keep]).sum())
     return out
 
 

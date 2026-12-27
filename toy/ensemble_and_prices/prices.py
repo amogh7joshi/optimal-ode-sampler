@@ -61,6 +61,7 @@ class Problem:
         self.fam, self.cost_name, self.prior = Family(n, space), cost, prior
         self.mu, self.lam = data(d)
         self.h2 = float(self.lam.sum())
+        self.shift, self.var = torch.zeros_like(self.mu), self.lam  # target: mean mu + shift, variances var (the data; gauss_predictions.py: the teacher)
 
     def moments(self, th):
         """(mean - mu, signed standard deviations) of x_N. Rows of the state: the image of 0 and of sigma_0 e_i (linear part)."""
@@ -72,9 +73,12 @@ class Problem:
 
     def _terms(self, th):
         dm, g = self.moments(th)
+        dm = dm - self.shift
+        if self.cost_name == "paired":  # target = teacher endpoint from the same noise: a signed standard deviation
+            return dm, g - self.var.sqrt()
         if self.cost_name == "w2":
-            return dm, g.abs() - self.lam.sqrt()
-        p, q, h2 = g ** 2 / self.h2, self.lam / self.h2, self.h2
+            return dm, g.abs() - self.var.sqrt()
+        p, q, h2 = g ** 2 / self.h2, self.var / self.h2, self.h2
         var = 1 + p + q
         m2 = dm ** 2 / (h2 * var)
         lk = -0.5 * (torch.log(var).sum() + m2.sum())                       # log E k(x, y), x ~ sample, y ~ data
@@ -85,14 +89,14 @@ class Problem:
 
     def cost(self, th):
         t = self._terms(th)
-        if self.cost_name == "w2":
+        if self.cost_name != "mmd":
             return (t[0] ** 2).sum() + (t[1] ** 2).sum()
         lk, a, b, u, m = t
         return lk.exp() * (0.5 * torch.log1p(u ** 2).sum() + (m ** 2).sum() + phi(a) + phi(b))
 
     def residual(self, th):
         t = self._terms(th)
-        if self.cost_name == "w2":
+        if self.cost_name != "mmd":
             return torch.cat(t)
         lk, a, b, u, m = t
         root = lambda x: x * (phi_over(x)).sqrt()  # noqa: E731  sign(x) sqrt(phi(x))
@@ -122,7 +126,8 @@ def newton_decrement(g, H):
 def inside(prob, th):
     """Round-off guard: levels in [1e-5, 800], every other coordinate below 1e3 (beyond that the closed form loses digits and the cost can be cheated)."""
     lv = th[: prob.fam.n - 1]
-    return bool(((lv > math.log(1e-5)) & (lv < math.log(800.0))).all()) and float(th.abs().max()) < 1e3
+    first = [th[prob.fam.block[f]] for f in ("tau_rule", "tau_step") if f in prob.fam.block]
+    return bool(((lv > math.log(1e-5)) & (lv < math.log(800.0))).all()) and float(th.abs().max()) < 1e3 and all(-9 < float(t) < math.log(10.0) for t in first)
 
 
 def minimise(prob: Problem, th, lm_steps: int = 4000, newton_steps: int = 600):
