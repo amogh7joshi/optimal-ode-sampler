@@ -113,7 +113,7 @@ def lm(residual, p, inside, steps: int = 400):
 
 def cell(task):
     torch.set_num_threads(1)
-    target, solver, structure, free_grid = task
+    target, solver, structure, free_grid, restarts = task
     mix, t0 = Mixture(target), time.time()
     z = torch.randn(NOISES, 2, generator=torch.Generator().manual_seed(0))
     y = official(solver, mix, z)
@@ -122,7 +122,7 @@ def cell(task):
     exact = Fit(solver, structure, free_grid, true_grid)
     truth = exact.pack(exact.alpha, exact.M, exact.s)
     runs = []
-    for restart in range(RESTARTS):
+    for restart in range(restarts):
         start = start_grid(N, restart).numpy() if free_grid else true_grid
         fit = Fit(solver, structure, free_grid, start)
         s = torch.tensor(start)
@@ -171,9 +171,12 @@ if __name__ == "__main__":
     ap.add_argument("--workers", type=int, default=32)
     ap.add_argument("--targets", nargs="+", default=["uneven3", "ring8"])
     ap.add_argument("--solvers", nargs="+", default=list(classical.SOLVERS))
+    ap.add_argument("--structures", nargs="+", default=list(STRUCTURES))
+    ap.add_argument("--restarts", type=int, default=RESTARTS)
+    ap.add_argument("--name", default="recovery_toy")
     a = ap.parse_args()
     torch.set_num_threads(1)
-    tasks = [(t, s, c, g) for t in a.targets for s in a.solvers for c in STRUCTURES for g in (False, True)]
+    tasks = [(t, s, c, g, a.restarts) for t in a.targets for s in a.solvers for c in a.structures for g in (False, True)]
     with mp.get_context("spawn").Pool(a.workers) as pool:
         cells = []
         for c in pool.imap_unordered(cell, tasks):
@@ -181,4 +184,4 @@ if __name__ == "__main__":
             print(c["target"], c["solver"], c["structure"], c["grid"], f"repro {c['reproduction_max']:.1e} sv {c['singular_values'][0]:.2g}..{c['singular_values'][-1]:.2g}",
                   " | ".join(f"{r['relative_loss']:.1e} w {r['err_w']:.1e} s {r['err_log_s']:.1e} ({r['iterations']})" for r in c["runs"]), f"{c['seconds']}s", flush=True)
     Path(a.out).mkdir(parents=True, exist_ok=True)
-    (Path(a.out) / "recovery_toy.json").write_text(json.dumps(stamp(dict(cells=cells, ranks=ranks(), noises=NOISES, nfe=N, restarts=RESTARTS)), indent=1))
+    (Path(a.out) / f"{a.name}.json").write_text(json.dumps(stamp(dict(cells=cells, ranks=ranks(), noises=NOISES, nfe=N, restarts=a.restarts)), indent=1))
