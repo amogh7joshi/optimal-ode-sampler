@@ -119,6 +119,12 @@ def newton_decrement(g, H):
     return float(0.5 * (y[keep] ** 2 / e[keep].abs()).sum()), float(e[0])
 
 
+def inside(prob, th):
+    """Round-off guard: levels in [1e-5, 800], every other coordinate below 1e3 (beyond that the closed form loses digits and the cost can be cheated)."""
+    lv = th[: prob.fam.n - 1]
+    return bool(((lv > math.log(1e-5)) & (lv < math.log(800.0))).all()) and float(th.abs().max()) < 1e3
+
+
 def minimise(prob: Problem, th, lm_steps: int = 4000, newton_steps: int = 600):
     """Returns (theta, info). Accepts only decreases of the cost."""
     cost, res = prob.cost, prob.residual
@@ -134,7 +140,7 @@ def minimise(prob: Problem, th, lm_steps: int = 4000, newton_steps: int = 600):
             M = torch.cat([A / D, math.sqrt(mu) * torch.eye(len(th))])
             step = torch.linalg.lstsq(M, torch.cat([-r, torch.zeros_like(th)])[:, None]).solution[:, 0] / D
             new = float(cost(th + step))
-            if math.isfinite(new) and new < J:
+            if math.isfinite(new) and new < J and inside(prob, th + step):
                 accepted = True
                 break
             mu *= 4
@@ -157,7 +163,7 @@ def minimise(prob: Problem, th, lm_steps: int = 4000, newton_steps: int = 600):
         for _ in range(15):
             step = -(V @ (y / (e.abs() + lam))) / S
             new = float(cost(th + step))
-            if math.isfinite(new) and new < J:
+            if math.isfinite(new) and new < J and inside(prob, th + step):
                 accepted = True
                 break
             lam *= 6
@@ -178,14 +184,14 @@ def minimise(prob: Problem, th, lm_steps: int = 4000, newton_steps: int = 600):
             keep = e > cut * e[-1]
             t = th - V[:, keep] @ ((V.T @ (g / S))[keep] / e[keep]) / S
             gn, new = float(dg(t).norm()), float(cost(t))
-            if new <= J * (1 + 1e-11) and gn < 0.9 * float(g.norm()) and (best is None or gn < best[0]):
+            if inside(prob, t) and new <= J * (1 + 1e-11) and gn < 0.9 * float(g.norm()) and (best is None or gn < best[0]):
                 best = (gn, t, new)
         if best is None:
             break
         th, J = best[1], best[2]
         g, H = dg(th), H_fn(th)
     dec, emin = newton_decrement(g, H)
-    return th, dict(cost=J, grad=float(g.norm()), rel_decrement=dec / max(J, 1e-300), min_scaled_eig=emin, lm_iters=it + 1, newton_iters=k + 1)
+    return th, dict(cost=J, grad=float(g.norm()), rel_decrement=dec / max(J, 1e-300), min_scaled_eig=emin, near_bound=not inside(prob, th * 1.02), lm_iters=it + 1, newton_iters=k + 1)
 
 
 def run_one(task):
