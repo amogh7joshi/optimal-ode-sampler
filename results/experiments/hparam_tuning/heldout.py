@@ -30,7 +30,8 @@ if __name__ == "__main__":
     for control in args.control:
         sample, nfe = sampler(backbone, control, None, None)
         with torch.no_grad():
-            batches = zip(data["noise"].split(backbone.sample_batch), data["label"].split(backbone.sample_batch))
+            noise = data["noise"].split(backbone.sample_batch)
+            batches = zip(noise, [None] * len(noise) if data["label"] is None else data["label"].split(backbone.sample_batch))
             f = cost.features(backbone, torch.cat([sample(z, y) for z, y in batches])).double()
             out = dict(model=args.model, control=control, nfe=nfe, n=len(f), split="test", **{k: float(cost.mmd(f, b)) for k, b in banks.items()})
         (Path(args.out) / f"{Path(control).stem}.json").write_text(json.dumps(stamp(dict(out, plain_name="held-out objective", registry_row="none")), indent=1))
