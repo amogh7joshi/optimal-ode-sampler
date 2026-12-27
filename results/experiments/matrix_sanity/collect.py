@@ -86,9 +86,27 @@ def symbolic_check() -> float:
     return worst
 
 
+def summary(c, exact, near, best, top) -> dict:
+    n = len(c["runs"])
+    return dict(part=f"recovery_{c['grid']}_grid", model=f"mixture_{c['target']}", nfe=4, solver=c["solver"], setting=c["structure"], restarts=n, noises=4096, free_numbers=len(c["truth"]), restarts_exact=len(exact), restarts_near=len(near),
+                relative_mse=best["relative_loss"], max_coefficient_error=best["err_M"], max_coefficient_error_per_step=best["err_w"], max_log_grid_error=best["err_log_s"], near_largest_error_per_step=top,
+                weakest_over_strongest_direction=c["singular_values"][-1] / c["singular_values"][0])
+
+
+def coefficient_rows() -> list[dict]:
+    out = []
+    for kind, model in (("flow", "sit"), ("ve", "edm2")):
+        for n in (4, 6):
+            for s in classical.SOLVERS:
+                _, M, t = classical.matrix(s, n, kind)
+                out += [dict(part="coefficients", model=model, nfe=n, solver=s, row=k + 1, alpha=1, grid_start=float(f"{t[k]:.6g}"), grid_end=float(f"{t[k + 1]:.6g}"), **{f"M{j + 1}": float(f"{M[k, j]:.6g}") for j in range(k + 1)}) for k in range(n)]
+    return out
+
+
 def main() -> None:
     assert symbolic_check() < 1e-12, symbolic_check()
-    track, text = [], ["# matrix_sanity (Directive P)\n"]
+    track, text = coefficient_rows(), ["# matrix_sanity (Directive P)\n"]
+    track += [dict(part="parameter_counts", nfe=n, **{k: v for k, v in classical.counts(n).items() if k != "nfe"}) for n in (4, 6)]
     text += [P0, "### Parameter counts\n", md(["N", "base: formula", "base: code", "full linear, alpha_k k >= 1", "full linear in the code (S4: alpha_0 too)"], [list(classical.counts(n).values()) for n in (4, 6)])]
     rep = [r for p in sorted((E / "reproduction").glob("reproduction_*.json")) for r in json.loads(p.read_text())["rows"]]
     get = {(r["model"], r["nfe"], r["solver"], r["precision"], r["path"]): r for r in rep}
@@ -126,12 +144,23 @@ def main() -> None:
                         spread = "" if i is None else f"{np.ptp(P, 0)[i]:.1e} ({c['names'][i]})"
                         rows.append([t, STRUCT[st], classical.LABELS[s], len(c["truth"]), f"{len(exact)}/5", f(best["relative_loss"]), f(best["err_w"]), f(best["err_M"])] + [f(best["err_log_s"])] * (grid == "free")
                                     + [f"{len(near)}/5", f(max((r["err_w"] for r in near), default=float("nan"))), spread, f"{c['singular_values'][-1] / c['singular_values'][0]:.0e}"])
+                        top = max((r["err_w"] for r in near), default=float("nan"))
+                        track.append(summary(c, exact, near, best, top))
                         for r in c["runs"]:
-                            track.append(dict(part=f"recovery_{grid}_grid", model=f"mixture_{t}", nfe=4, solver=s, setting=st, restart=r["restart"], noises=toy["noises"], max_coefficient_error=r["err_M"], max_coefficient_error_per_step=r["err_w"],
+                            track.append(dict(part=f"recovery_{grid}_grid_run", model=f"mixture_{t}", nfe=4, solver=s, setting=st, restart=r["restart"], noises=toy["noises"], max_coefficient_error=r["err_M"], max_coefficient_error_per_step=r["err_w"],
                                               max_log_grid_error=r["err_log_s"], final_mse=r["loss"], relative_mse=r["relative_loss"], weakest_over_strongest_direction=c["singular_values"][-1] / c["singular_values"][0]))
             text += [f"## P2{'a' if grid == 'fixed' else 'b'} mixture, NFE 4, grid {grid}\n",
                      md(["target", "structure", "solver", "free numbers", "restarts at round-off", "best relative loss", "best: max error / step", "best: max |M - M*|"] + ["best: max |log grid error|"] * (grid == "free")
                         + ["restarts below 1e-4", "their largest error / step", "their largest spread", "weakest / strongest direction"], rows)]
+        p = E / "recovery/recovery_toy_heun40.json"
+        if p.exists():
+            rows = []
+            for c in sorted(json.loads(p.read_text())["cells"], key=lambda c: (c["grid"], c["target"], c["structure"])):
+                best = min(c["runs"], key=lambda r: r["loss"])
+                exact, near = ([r for r in c["runs"] if r["relative_loss"] < v] for v in (EXACT, NEAR))
+                rows.append([c["target"], STRUCT[c["structure"]], c["grid"], f"{len(exact)}/40", f(best["relative_loss"]), f(best["err_w"]), f(best["err_log_s"])])
+                track.append(summary(c, exact, near, best, max((r["err_w"] for r in near), default=float("nan"))))
+            text += ["## Heun with 40 restarts\n", md(["target", "structure", "grid", "restarts at round-off", "best relative loss", "its max error / step", "its max |log grid error|"], rows)]
         text += ["## Independent directions of the full linear rule (alpha_0 included), N = 4\n", md(["target", "at", "parameters", "smallest singular value", "without alpha_0", "effect of alpha_0", "part not explained by the others"],
                  [[r["target"], r["at"], r["parameters"], f(r["smallest"]), f(r["smallest_without_alpha0"]), f(r["alpha0_effect"]), f(r["alpha0_effect_not_explained_by_the_rest"])] for r in toy["ranks"]])]
     for s in ("euler", "ab3"):
@@ -142,7 +171,8 @@ def main() -> None:
         r = json.loads(p.read_text())
         text += [f"## P2c SiT, NFE 4, {classical.LABELS[s]} ({r['count']} noises): max |M - M*| {f(r['max_error_M'])}, relative loss {f(r['relative_loss'])}\n",
                  md(["entry", "true", "start", "recovered", "error"], [[f"M{e}", f"{a:.6f}", f"{b:.6f}", f"{c:.6f}", f(abs(a - c))] for e, a, b, c in zip(r["entries"], r["true"], r["start"], r["recovered"])])]
-        track.append(dict(part="recovery_fixed_grid", model="sit", nfe=4, solver=s, setting="solver", restart=0, noises=r["count"], max_coefficient_error=r["max_error_M"], max_coefficient_error_per_step=r["max_error_w"], final_mse=r["loss"],
+        track += [dict(part="recovery_sit_entries", model="sit", nfe=4, solver=s, row=e[0], column=e[1], true=a, start=b, recovered=c) for e, a, b, c in zip(r["entries"], r["true"], r["start"], r["recovered"])]
+        track.append(dict(part="recovery_sit", model="sit", nfe=4, solver=s, setting="solver", restart=0, noises=r["count"], max_coefficient_error=r["max_error_M"], max_coefficient_error_per_step=r["max_error_w"], final_mse=r["loss"],
                           relative_mse=r["relative_loss"], weakest_over_strongest_direction=r["singular_values"][-1] / r["singular_values"][0]))
     (E / "report.md").write_text("\n".join(text))
     (E / "coefficients.tex").write_text(tex())
