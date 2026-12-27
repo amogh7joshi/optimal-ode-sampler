@@ -32,3 +32,4 @@ Optimal-control learned few-step samplers for frozen diffusion / flow models.
 - Image sets that must persist are packed losslessly with `src/image_pack.py`. Anything reproducible from control + seed is not kept.
 - One-off cleanup scripts are not kept.
 - Naming, provenance (`provenance.stamp` in every results writer), registry and glossary rules: docs/CONVENTIONS.md; terms: docs/GLOSSARY.md. Git holds code only; results stay local (.gitignore).
+- Results go on the tracker by default (Claude artifact "Optimal Control Generative Sampler", https://claude.ai/artifact/Tb1NXmWdcd9KmAobGeJCCt, public): when an experiment finishes, add its registry rows and glossary terms, then its figures, tables and takeaways, without asking. The page is a Data-type artifact: edit its database (`files/`, `datasets/`), keep `files/index.html` under 256 KB (scripts in their own files).
