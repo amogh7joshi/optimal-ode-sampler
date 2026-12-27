@@ -40,6 +40,9 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | fixed endpoint | a_N held at a chosen value (`--fixed-endpoint`, `end=SIGMA`) | same; `exp/endpoint` arm A2, `exp/cfg_ablation` `_fixed_` | yes |
 | free evaluation levels (s ≠ a) | The network is called at a level s_k different from the noise coefficient a_k of its input; drops `grid_coupling` | `exp/pixel_gap/overnight` (A1 `free_s`), `src/tableau.py` optional `s`, `src/learned_baselines.py` | yes |
 | free row sums | The rule sum_j B[k,j] = 1 - a_k/a_0 is dropped (sub-diagonal free) and a_N may be negative; drops exactness | `exp/pixel_gap/overnight` (A2 `free_rows`), worktree `pixel-gap/oc/src/relaxed.py` | yes |
+| first-call placement | The first network call is made on c x_0 at a learned level tau_0 instead of on x_0 at sigma_0 (same idea as query placement) | `toy/ensemble_and_prices/`; tracker tab `toy-theory` | yes |
+| mass between modes | Share of samples more than 3 sd from every mode of a 2-D Gaussian mixture; the 2-D stand-in for blur | `toy/ensemble_and_prices/`; tracker tab `toy-theory` | yes |
+| Gauss-Newton price | Predicted drop of the best cost when a rule is loosened, from one joint Gauss-Newton step at the base optimum | `toy/ensemble_and_prices/`; tracker tab `toy-theory` | yes |
 | signed a_N | Last noise coefficient allowed to be negative (GS / GAS read-offs have a_N < 0) | `relaxed.py` (`END_SCALE = 0.01`), overnight `family` column | yes |
 | AFS (analytical first step) | Stage 0 is computed in closed form, u - sigma u / sqrt(1 + sigma^2), instead of a network call, so it costs no NFE | `src/learned_baselines.py` (`afs`), `exp/pixel_gap` arm `afs`, tracker `ipndm_afs`, `amed_*` | yes |
 | `firststep` | Scores / sensitivity of replacing the first network step by the analytical one (D0 = lam D_net + (1-lam) D_afs) | `exp/pixel_gap/scores/*_firststep.json`, `gap.md` | yes |
