@@ -21,6 +21,7 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | c1 / c2 / c3 | Old names for exactness / fixed endpoint / grid coupling | `exp/edm2_img512/structure/` (arms A4no1-3), `docs/naming.md` | archive |
 | `denoiser_form` (legacy "tableau") | Sampler written as (a, B, optional s): noise levels, weights on denoiser outputs, evaluation levels | `src/tableau.py`, `src/velocity_form.py` | yes |
 | `velocity_form` | Same sampler written as x_{k+1} = alpha_k x_0 + sum_j W[k,j] v(x_j, t_j) | `src/velocity_form.py`, `docs/control_spaces_math.md` | yes |
+| matrix form (`matrix_sanity`) | The same sampler step by step: x_{k+1} = alpha_k x_k + sum_j M[k,j] v_j; M is the row difference of `velocity_form`'s W when alpha = 1 | `exp/matrix_sanity/classical.py`, tracker `matrix_sanity` | yes |
 | tableau | Old word for denoiser_form; also "tableau read-off" = the (a, B, s) numbers extracted from a baseline | `src/tableau.py`, `src/baselines.py`, `docs/naming_edits.md` | yes |
 | `D_*`, `T_*`, `V_*`, `P_*`, `B_*`, `O_*` config ids | Prefix of the class ids returned by `classify_control`: D = EDM-family history samplers, T = tableau, V = flow-velocity, P = parameterization study, B = baseline, O = not a sampler | `src/naming.py`, `docs/naming.md` section 2 | yes |
 | `ours3` / `restricted` / `band` | Legacy names for the 3-output-history sampler (S1 on EDM models; a different velocity band on SiT/FlowDCN) | `docs/naming.md`, `exp/sit_xl2`, `exp/flowdcn`, `exp/edm2_img512` | archive |
