@@ -591,13 +591,14 @@ class CondOnly:
         return torch.cat([v, v])
 
 
-class Served:
+class Served(torch.nn.Module):
     """Stands in for DSS's teacher sampler: returns the trajectory already computed for the current noises."""
 
     def __init__(self, box):
+        super().__init__()
         self.box, self.guidance = box, 1.0
 
-    def __call__(self, net, images, labels, return_x_trajectory=False):
+    def forward(self, net, images, labels, return_x_trajectory=False):
         return self.box.trajectory
 
 
@@ -678,7 +679,7 @@ class DSS(Official):
         net, accum, first, resume = CondOnly(model), 8, 0, self.workdir / "state.pt"
         shared = isinstance(self.backbone, backbones.Edm2Uncond)  # teacher run once on the 8 x 4 noises of a step, then served in fours: same gradient, faster
         if shared:
-            teacher = types.SimpleNamespace(guidance=1.0)
+            teacher = types.SimpleNamespace(trajectory=None)
             trainer.target_sampler = Served(teacher)
             if resume.exists():
                 state = torch.load(resume, weights_only=False)
