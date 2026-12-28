@@ -38,6 +38,11 @@ Deviations from the official recipes (all forced by the backbone, or chosen by t
 - Toys: resolution 1, channels 2 wherever the official code scales by image size (LD3's adjust_hyper).
 - Training noise is drawn from a seeded generator instead of the official per-seed files; no FID / visualisation runs.
 - DSS: fp32 instead of 16-mixed and a plain loop instead of Lightning (as the FlowDCN port); conditional-only evaluation.
+  The default recipe (method_version "dss_adapter_v1") steps with the RAW time deltas of the vendored sampler; under Lion
+  lr 1e-2 they drift off sum 1 (guided runs ended at t = 0.9), which broke the cfg-1.375 results. Opt-in LB_DSS_RECIPE=paper
+  (method_version "dss_paper_v2") is the recipe of the historical official-trainer run (sit_xl2/grid/dss/scripts/dss_grid.py):
+  dt = softmax(r) with r init 1 (sums to 1, the dt the trainer already uses to pick targets), TrajsReWeightTrainer (final
+  Huber), 8 x batch 4 per Lion step, 1565 steps. Teacher: Euler-100 on the backbone's own (guided) velocity; defaults unchanged.
 - GAS: plain loop (training.py's update without its logging / evaluation); LD3, BezierFlow: CUDA-only parameter
   placement made device-aware, plots and GIFs disabled; --steps caps the official iteration budget.
 - The frozen toy (results/experiments/toy2d/base.py) used simplified re-implementations; they are only a sanity check.
@@ -47,6 +52,7 @@ import functools
 import importlib
 import json
 import math
+import os
 import pickle
 import sys
 import tempfile
@@ -55,6 +61,7 @@ from pathlib import Path
 from typing import Callable
 
 import torch
+import torch.utils.checkpoint
 import yaml
 
 import backbones
@@ -268,15 +275,29 @@ class GITS(Official):
 class LD3(Official):
     """LD3: official two-grid time discretisation training of UniPC, and UniPC on the learned grids."""
 
-    def __init__(self, backbone, nfe, workdir):
+    def __init__(self, backbone, nfe, workdir, sigma_range: tuple[float, float] | None = None, init_grid: str = "logsnr", teacher_edm: bool = False):
         super().__init__(backbone, nfe, workdir)
+        self.init_grid, self.teacher_edm = init_grid, teacher_edm  # opt-ins: "uniform_t" = grid uniform in flow time; teacher on the official EDM range 80 -> 0.002
         self.tr, self.ds, schedules, unipc = official(THIRD / "LD3", "trainer", "dataset", "noise_schedulers", "samplers.uni_pc")
-        self.ns = schedules.NoiseScheduleVE(schedule="edm", sigma_min=backbone.a_end, sigma_max=backbone.a0)
+        self.sigma_range = sigma_range or (backbone.a_end, backbone.a0)  # opt-in (sigma_min, sigma_max), e.g. the official EDM (0.002, 80)
+        self.ns = schedules.NoiseScheduleVE(schedule="edm", sigma_min=self.sigma_range[0], sigma_max=self.sigma_range[1])
         self.unipc = unipc.UniPC
+        self.teacher_ns = schedules.NoiseScheduleVE(schedule="edm", sigma_min=0.002, sigma_max=80.0) if teacher_edm else self.ns
 
-    def model_fn(self, model: Model) -> Callable:
+    def init_logits(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Timestep logits of the initial grid: ones / zeros = uniform logSNR (official); uniform_t = uniform in flow time t = 1 / (1 + sigma)
+        over the grid's range, as our uniform-time baselines (softmax(p1) proportional to the lambda increments)."""
+        p1, p2 = torch.ones(self.nfe + 1, device=self.device), torch.zeros(self.nfe + 1, device=self.device)
+        if self.init_grid == "uniform_t":
+            t = torch.linspace(1 / (1 + self.sigma_range[1]), 1 / (1 + self.sigma_range[0]), self.nfe + 1, dtype=torch.float64)
+            lam = torch.log(t / (1 - t))
+            d = lam[1:] - lam[:-1]
+            p1 = torch.log(torch.cat([d.mean()[None], d])).float().to(self.device)
+        return p1, p2
+
+    def model_fn(self, model: Model, ns=None) -> Callable:
         """models/edm_uncond.model_wrapper (noise prediction in float64), passing the condition through."""
-        ns = self.ns
+        ns = ns or self.ns
 
         def fn(x, t, cond=None, uncond=None):
             out = model(x, t, cond)
@@ -286,12 +307,17 @@ class LD3(Official):
     @torch.no_grad()
     def teacher(self, model, z, y):
         """gen_data.py: UniPC (bh1, order 3), 20 steps on the EDM grid."""
-        solver = self.unipc(self.ns, variant="bh1")
-        t1, t2 = solver.prepare_timesteps(steps=20, t_start=self.ns.T, t_end=self.ns.eps, skip_type="edm", device=self.device)
-        return solver.sample_simple(model_fn=self.model_fn(model), x=self.ns.prior_transformation(z), timesteps=t1, timesteps2=t2, order=3, NFEs=20,
+        ns = self.teacher_ns
+        solver = self.unipc(ns, variant="bh1")
+        t1, t2 = solver.prepare_timesteps(steps=20, t_start=ns.T, t_end=ns.eps, skip_type="edm", device=self.device)
+        return solver.sample_simple(model_fn=self.model_fn(model, ns), x=ns.prior_transformation(z), timesteps=t1, timesteps2=t2, order=3, NFEs=20,
                                     condition=y, unconditional_condition=None).float()
 
     def fit(self, model, seed, steps):
+        if steps == 0:  # untrained initial grid (uniform logSNR), no teacher needed
+            ones, zeros = self.init_logits()
+            self.t1, self.t2 = self.tr.discretize_model_wrapper(ones, zeros, self.ns.lambda_max, self.ns.lambda_min, self.ns, "lambda", 0.5)()
+            return
         z, y = draws(self.backbone, 100, seed)
         ref = self.teacher(model, z, y)
         items = [[z[i].cpu() for i in range(100)], [z[i].cpu() for i in range(100)], [ref[i].cpu() for i in range(100)],
@@ -309,6 +335,7 @@ class LD3(Official):
         torch.manual_seed(seed)  # the official mains seed everything
         self.tr.save_gif = lambda path: None
         trainer = capped(self.tr.LD3Trainer, steps)(mc, cfg)
+        trainer.params1.data.copy_(self.init_logits()[0])
         with contextlib.suppress(StopTraining):
             trainer.train(2, 5)
         best = torch.load(self.workdir / "best_v2.pt", map_location=self.device)["best_t_steps"]
@@ -320,7 +347,7 @@ class LD3(Official):
                                     NFEs=self.nfe, condition=y, unconditional_condition=None)
 
     def state(self):
-        return dict(timesteps=self.t1.tolist(), timesteps2=self.t2.tolist())
+        return dict(timesteps=self.t1.tolist(), timesteps2=self.t2.tolist(), sigma_range=list(self.sigma_range), init_grid=self.init_grid, teacher_edm=self.teacher_edm)
 
 
 class StopTraining(Exception):
@@ -412,7 +439,10 @@ class GS(Official):
                 self.labels = condition
 
             def forward(self, x, t, cond=None):
-                return self.model(x / self.s(t), self.sigma(t), self.labels)
+                args = (x / self.s(t), self.sigma(t), self.labels)
+                if os.environ.get("LB_CHECKPOINT") == "1":  # opt-in: recompute the network in backward (large latent models at GAS's batch size)
+                    return torch.utils.checkpoint.checkpoint(self.model, *args, use_reentrant=False)
+                return self.model(*args)
 
         config = ConfigDict(dict(type="EDM", path=None, t_eps=t_eps, conditional=bool(self.label_dim), guidance_scale=None))
         return Adapter(config, Ranged(model), self.device)
@@ -496,10 +526,14 @@ class CondOnly:
 
 
 class DSS(Official):
-    """DSS: official NeuralSolver search (raw time deltas and velocity coefficients) against Euler-100 trajectories."""
+    """DSS: official NeuralSolver search (raw time deltas and velocity coefficients) against Euler-100 trajectories.
+
+    LB_DSS_RECIPE=paper (opt-in) switches to the paper parametrisation, see the module docstring."""
 
     family = "flow"
     null_class = 1000
+    paper = os.environ.get("LB_DSS_RECIPE") == "paper"
+    method_version = "dss_paper_v2" if paper else "dss_adapter_v1"
 
     def __init__(self, backbone, nfe, workdir):
         super().__init__(backbone, nfe, workdir)
@@ -508,12 +542,44 @@ class DSS(Official):
             "src.diffusion.flow_matching.scheduling", "src.diffusion.base.guidance", "src.diffusion.solver_training")
         self.common = dict(scheduler=sched.LinearScheduler(), w_scheduler=sched.LinearScheduler(), null_class=self.null_class,
                            guidance_fn=guidance.simple_guidance_fn, guidance=1.375)
-        self.source = self.ns.NeuralSolverSampler(num_steps=nfe, step_fn=self.ns.ode_step_fn, **self.common).to(self.device)
+        cls = self.softmax_sampler() if self.paper else self.ns.NeuralSolverSampler
+        self.source = cls(num_steps=nfe, step_fn=self.ns.ode_step_fn, **self.common).to(self.device)
+
+    def softmax_sampler(self):
+        """Paper parametrisation (Sec. 4): dt = softmax(r), r init 1, coefficients init 0; steps with the dt the trainer picks targets with."""
+        ns = self.ns
+
+        class SoftmaxSolverSampler(ns.NeuralSolverSampler):
+            def _register_parameters(self, num_steps):
+                self._raw_solver_coeffs = torch.nn.Parameter(torch.zeros(num_steps, num_steps))
+                self._raw_timedeltas = torch.nn.Parameter(torch.ones(num_steps))
+
+            def _impl_sampling(self, net, images, labels):
+                labels = torch.cat([torch.full_like(labels, self.null_class), labels], dim=0)
+                x, preds, trajs = images, [], [images]
+                dts = torch.softmax(self._raw_timedeltas, dim=0).to(images.dtype)
+                coeffs, n = self._raw_solver_coeffs.to(images.dtype), self.num_steps
+                for i in range(n):
+                    out = self.guidance_fn(net(torch.cat([x, x]), torch.zeros(1, device=x.device, dtype=x.dtype).repeat(2 * len(x)) + sum(dts[:i]), labels), self.guidance)
+                    preds.append(out)
+                    v, csum = torch.zeros_like(out), 0.0
+                    for j in range(i):
+                        if n <= 6 and i >= n - 2 and j != i - 1:
+                            continue
+                        v = v + coeffs[i, j] * preds[j]
+                        csum = csum + coeffs[i, j]
+                    x = x + (v + (1 - csum) * preds[-1]) * dts[i]
+                    trajs.append(x)
+                return trajs
+
+        return SoftmaxSolverSampler
 
     def fit(self, model, seed, steps):
         from lion_pytorch import Lion
 
         target = self.euler.EulerSampler(num_steps=100, step_fn=self.euler.ode_step_fn, **self.common).to(self.device)
+        if self.paper:
+            return self.fit_paper(model, seed, steps, target)
         trainer = self.training.TrajsTrainer(min_cfg_aug=1.0, max_cfg_aug=1.0)
         trainer.setup(target, self.source)
         opt = Lion(self.source.parameters(), lr=1e-2, weight_decay=0.0)
@@ -527,11 +593,33 @@ class DSS(Official):
             if (it + 1) % 500 == 0:
                 print(f"step {it + 1} loss {loss.item():.4g}", flush=True)
 
+    def fit_paper(self, model, seed, steps, target):
+        from lion_pytorch import Lion
+
+        trainer = self.training.TrajsReWeightTrainer(min_cfg_aug=1.0, max_cfg_aug=1.0)
+        trainer.setup(target, self.source)
+        opt = Lion(self.source.parameters(), lr=1e-2, weight_decay=0.0)
+        net, accum = CondOnly(model), 8
+        for it in range(steps or 1565):
+            opt.zero_grad()
+            tot = 0.0
+            for k in range(accum):
+                z, y = draws(self.backbone, 4, seed * 100000 + it * accum + k)
+                loss = trainer([net], z, self.dummy_labels(4) if y is None else y)["loss"] / accum
+                loss.backward()
+                tot += loss.item()
+            opt.step()
+            if (it + 1) % 50 == 0:
+                print(f"step {it + 1} loss {tot:.4g} dt {torch.softmax(self.source._raw_timedeltas, 0).tolist()}", flush=True)
+
     def sample(self, model, z, y):
         return self.source(CondOnly(model), z, self.dummy_labels(len(z)) if y is None else y)
 
     def state(self):
-        return dict(raw_timedeltas=self.source._raw_timedeltas.tolist(), raw_solver_coeffs=self.source._raw_solver_coeffs.tolist())
+        out = dict(raw_timedeltas=self.source._raw_timedeltas.tolist(), raw_solver_coeffs=self.source._raw_solver_coeffs.tolist())
+        if self.paper:
+            out["timedeltas"] = torch.softmax(self.source._raw_timedeltas.detach(), 0).tolist()
+        return out
 
 
 class Bezier(Official):
@@ -677,13 +765,15 @@ def amed_raw_equivalence(method: AMED, model: Model, n: int = 64) -> dict[str, f
     return dict(rel_l2=float((ours - raw).norm() / raw.norm()), max_abs=float((ours - raw).abs().max()), n=n)
 
 
-def train(backbone: Backbone, name: str, nfe: int, seed: int, steps: int | None, out: Path) -> dict:
+def train(backbone: Backbone, name: str, nfe: int, seed: int, steps: int | None, out: Path, options: dict | None = None) -> dict:
     """Train a baseline with its official code; return its control: (a, B, s) for tableau methods, else a pointer to
     the official sampler state. The summary records the learned parameters and the official-vs-read-off check."""
-    method = METHODS[name](backbone, nfe, Path(out).with_suffix(".work"))
+    method = METHODS[name](backbone, nfe, Path(out).with_suffix(".work"), **{k: v for k, v in (options or {}).items() if k in ("sigma_range", "init_grid", "teacher_edm")})
     model = Model.of(backbone)
     method.fit(model, seed, steps)
-    control = dict(model=backbone.name, method=name, nfe=nfe, seed=seed, steps=steps, family=method.family, learned=method.state())
+    control = dict(model=backbone.name, method=name, nfe=nfe, seed=seed, steps=steps, family=method.family, learned=method.state(), **{k: v for k, v in (options or {}).items() if k not in ("sigma_range", "init_grid", "teacher_edm")})
+    if hasattr(method, "method_version"):
+        control["method_version"] = method.method_version
     if not method.tableau:
         if isinstance(backbone, backbones.PixelEdm):
             control["raw_net_equivalence"] = amed_raw_equivalence(method, model)
