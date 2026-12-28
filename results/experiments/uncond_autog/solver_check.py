@@ -1,6 +1,7 @@
 """Directive J1b: is the solver scoring of the unconditional table right? Everything runs from the frozen checkout that produced the table (a614d51).
 
 python solver_check.py --code CHECKOUT accounting --out OUT.json --figure FIG.jpg      Checks 1 and 4 (GPU, 16 noises)
+python solver_check.py --code CHECKOUT conditional --solver unipc3 --steps 4 --out SCORES.json    Check 3: conditional EDM2, 10k (evaluate.py on a small GPU)
 python solver_check.py --code CHECKOUT heun --steps 8 --out SCORES.json                Check 2: the published sampler at fewer Heun steps, 50k
 Accounting: for each solver and NFE, the calls and noise levels seen at both networks; every guided output against
 D_guide + w (D_main - D_guide) formed from the two raw outputs, w read from the published preset; the scored sample against the solver's own
@@ -107,13 +108,28 @@ def heun(steps: int, out: str) -> None:
     evaluate.main("edm2_uncond_autog", None, "published", None, 50000, True, None, out)
 
 
+def conditional(solver: str, nfe: int, out: str) -> None:
+    """evaluate.py --model edm2 --solver S --nfe N --count 10000; the VAE decodes 8 images at a time to fit an L4."""
+    import backbones
+    import evaluate
+
+    backbones.ImageBackbone.decode_chunk = 8
+    evaluate.main("edm2", None, solver, nfe, 10000, True, None, out)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--code", required=True)
-    ap.add_argument("what", choices=("accounting", "heun"))
+    ap.add_argument("what", choices=("accounting", "conditional", "heun"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--figure")
-    ap.add_argument("--steps", type=int)
+    ap.add_argument("--steps", type=int, help="heun: Heun steps; conditional: calls")
+    ap.add_argument("--solver")
     a = ap.parse_args()
     sys.path[:0] = [f"{a.code}/scripts", f"{a.code}/src"]
-    accounting(a.out, a.figure) if a.what == "accounting" else heun(a.steps, a.out)
+    if a.what == "accounting":
+        accounting(a.out, a.figure)
+    elif a.what == "conditional":
+        conditional(a.solver, a.steps, a.out)
+    else:
+        heun(a.steps, a.out)
