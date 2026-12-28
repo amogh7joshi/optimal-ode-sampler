@@ -175,6 +175,13 @@ class FeatureCost(DinoCost):
         return Features.of_samples(self.net, backbone, x, grad)
 
 
+class LatentCost(DinoCost):
+    """The same kernel on the raw flattened latents of the final samples (no decode, no normalisation); for latent backbones."""
+
+    def features(self, backbone, x: torch.Tensor, grad: bool = False) -> torch.Tensor:
+        return x.flatten(1).float()
+
+
 class PairedLpips:
     """Paired LPIPS-VGG per sample, as the official GS loss_lpips (third_party/GAS/src/gas/gs_wrapper.py): images in [-1, 1],
     bilinear resize to 224, clipped. Called on backbone sample-space tensors (decoded with backbone.images)."""

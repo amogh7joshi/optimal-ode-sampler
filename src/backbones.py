@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from objective import DinoCost, FeatureCost, PointCost
+from objective import DinoCost, FeatureCost, LatentCost, PointCost
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA, THIRD_PARTY = ROOT / "data", ROOT / "third_party"
@@ -110,8 +110,8 @@ class ImageBackbone(Backbone):
         return (self.images(x) * 255).round().to(torch.uint8)
 
     def cost(self, features: str = "dino") -> DinoCost:
-        """features: a network of objective.FEATURES (default DINOv2, the training cost)."""
-        return DinoCost() if features == "dino" else FeatureCost(features)
+        """features: a network of objective.FEATURES (default DINOv2, the training cost), or latent (raw flattened latents)."""
+        return LatentCost() if features == "latent" else DinoCost() if features == "dino" else FeatureCost(features)
 
     def scorer(self, dino: bool = True):
         from metrics import ImageScorer  # metrics imports this module

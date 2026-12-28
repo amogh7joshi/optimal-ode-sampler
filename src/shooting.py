@@ -193,7 +193,7 @@ def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample
     uses_mmd, uses_lpips = terminal in ("mmd", "lpips_mmd", "energy"), terminal in ("lpips", "lpips_mmd")
     assert uses_mmd or target == "reference", "target applies to bank objectives only"
     objective = backbone.cost() if features == "dino" else backbone.cost(features)
-    assert recipe.bank_size is None or (features == "dino" and target == "reference"), "bank_size: DINOv2 teacher bank only"
+    assert recipe.bank_size is None or target == "reference", "bank_size: teacher bank only"
     assert recipe.schedule == "constant" or steps, "a schedule needs a step budget"
     micro = backbone.micro or backbone.train_batch
     assert backbone.train_batch <= micro or terminal in ("mmd", "mse", "log_mse"), "batches above backbone.micro: mmd, mse, log_mse"
@@ -290,10 +290,12 @@ def optimize(backbone: Backbone, nfe: int, seed: int, groups: list[dict], sample
 
 
 def load_bank(backbone: Backbone, features: str = "dino", target: str = "reference", size: int | None = None) -> torch.Tensor:
-    """The stored feature bank; size: the first rows of bank5k.pt (EDM2) or bank10k.pt (SiT), whose first 2,000 are bank.pt."""
+    """The stored feature bank; size: the first rows of bank5k.pt (EDM2) or bank10k.pt (SiT), whose first 2,000 are bank.pt; other features:
+    of bank5k_<features>.pt, the same teacher images (results/experiments/feature_space/make_banks.py)."""
     if size is None:
         return torch.load(backbone.data / bank_file(features, target)).to(backbone.device)
-    bank = torch.load(next(p for p in (backbone.data / "bank5k.pt", backbone.data / "bank10k.pt") if p.exists()))
+    names = ("bank5k.pt", "bank10k.pt") if features == "dino" else (f"bank5k_{features}.pt",)
+    bank = torch.load(next(p for p in (backbone.data / n for n in names) if p.exists()))
     assert size <= len(bank), (size, len(bank))
     return bank[:size].to(backbone.device)
 

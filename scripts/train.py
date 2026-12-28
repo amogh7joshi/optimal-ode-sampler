@@ -17,7 +17,7 @@ data/training/<model>/bank_<f>.pt from scripts/make_feature_bank.py), --objectiv
 --noise THETA0 (tableau path): also learn fresh-noise angles theta from THETA0 (src/tableau.py; stochastic sampler, theta saved).
 --recipe-v2: the fixed recipe of the paper runs. Its parts, separately (shooting.Recipe; the defaults are recipe_v1): --lr-scale, --schedule cosine, --beta2, --clip, --ema,
 --ema-extra D1,D2 (space path: also write the averages of those decays to <out>_ema<D>.json), --bank-size, --grad-floor.
-Both paths: --features (dino, vgg16, ssl_r18, inception, clip), --objective energy (energy distance to the bank) / feat_paired
+Both paths: --features (dino, vgg16, ssl_r18, inception, clip, latent), --objective energy (energy distance to the bank) / feat_paired
 (paired squared feature distance to the teacher sample), --target data (bank of real ImageNet-train images, scripts/make_data_bank.py).
 """
 import argparse
@@ -47,7 +47,7 @@ if __name__ == "__main__":
     ap.add_argument("--batch", type=int, help="training batch size (default per backbone)")
     ap.add_argument("--afs", action="store_true", help="analytical first step: nfe network calls on nfe + 1 stages (tableau and --relax paths)")
     ap.add_argument("--relax", default="", help="comma list of conventions freed from the S2 tableau (src/relaxations.py): levels, consistency, x0_scale")
-    ap.add_argument("--features", default="dino", help="feature network of the mmd / energy / feat_paired objectives: dino (default), vgg16, ssl_r18, inception, clip")
+    ap.add_argument("--features", default="dino", help="feature network of the mmd / energy / feat_paired objectives: dino (default), vgg16, ssl_r18, inception, clip, latent (raw latents)")
     ap.add_argument("--target", choices=shooting.TARGETS, default="reference", help="bank: reference (teacher samples, default) or data (real images)")
     ap.add_argument("--relax-guidance", action="store_true", help="S2 with its own conditional / unconditional weight per entry (src/relaxed_guidance.py), from the S2 Euler start with E = 0")
     ap.add_argument("--structured-weights", choices=structured_weights.BASES, help="S2 with one weight copy per latent projection of this basis (src/structured_weights.py), every copy from S2's start")

@@ -258,6 +258,8 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | recipe_v1 | The earlier recipe: batch 32 x 1,500 steps (or a wall-clock budget), constant rate, beta2 0.999, bank 2,000, EMA 0.95 | `exp/converged_reruns` and older | yes |
 | clip (median clipping) | A gradient longer than the median of the run's last 100 gradient norms is shortened to that median | `src/shooting.py` (`clip_to_median`) | yes |
 | `bank10k.pt`, `bank_heldout.pt` (SiT) | Teacher bank of 10,000 (first 2,000 = `bank.pt`); separate 2,000 teacher samples that no run trains on, for validation | `data/training/sit`, `exp/hparam_tuning/make_bank10k.py` | yes |
+| `latent` (training features), run token `mmd-latent` | MMD on the raw flattened VAE latents of the final samples instead of image features: no decode, no normalisation, same kernel formula | `src/objective.py` (`LatentCost`), `exp/feature_space` | yes |
+| `bank5k_clip.pt`, `bank5k_latent.pt` (SiT) | CLIP features / raw latents of the same 5,000 teacher samples as the recipe_v2 DINOv2 bank | `exp/feature_space/make_banks.py` | yes |
 | feature bank | Same, per feature network (`bank_<features>.pt`) | `src/shooting.py` | yes |
 | teacher | The slow accurate sampler (Heun 64 steps for EDM2, Euler 250 / Heun for flows, UniPC for GS-family) | `exp/edm2_img512`, `scripts/make_teacher_data.py` | yes |
 | `ref` / reference solver | Teacher samples from the same noise | `data/training/*/` | yes |
