@@ -32,7 +32,7 @@ def first_step(c, arm):
 
 
 rows, cell, missing = [], {}, []
-for model in ("sit", "edm2"):
+for model in ("sit", "edm2", "flowdcn"):
     for n in (3, 4, 5, 6):
         for arm in ARMS:
             got = []
@@ -63,7 +63,7 @@ for model in ("sit", "edm2"):
 verdict = {}
 for q, (a, b) in QUESTIONS.items():
     verdict[q] = {}
-    for model in ("sit", "edm2"):
+    for model in ("sit", "edm2", "flowdcn"):
         for n in (3, 4, 5, 6):
             x, y = cell.get((model, n, a)), cell.get((model, n, b))
             if x and y:
