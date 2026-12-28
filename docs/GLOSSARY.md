@@ -308,3 +308,5 @@ Core picture, needed for most rows: a few-step sampler takes N network calls ("N
 | Adams form / `adams` | History-weighted update used in the older EDM2 designs | `exp/edm2_img512/scripts/design_edm2.py` | archive |
 | `ipndm_afs` | iPNDM with AFS (training-free pixel reference) | tracker, pixel_gap `ref_iPNDM_AFS` | yes |
 | `ref_GAS`, `ref_GS`, `ref_GS_port`, `ref_ours_FINAL` | Pixel-gap reference rows: released GAS / GS, our port of GS, earlier benchmark "ours" | `exp/pixel_gap/tracker_summary.csv` | yes |
+| coupling gap (`delta_hat`) | Paired squared error minus squared W2 between sampler and teacher outputs: the extra cost of pairing samples by the same noise, never negative; its estimate from independent sets is biased down | `exp/coupling_gap`, tracker `coupling_gap` | yes |
+| re-matching gain (`shared_gap`) | How much exact OT lowers the paired cost on samples from the same noise; 0 in every sample if the pairing is optimal, a lower bound on the coupling gap in expectation | `exp/coupling_gap` | yes |
