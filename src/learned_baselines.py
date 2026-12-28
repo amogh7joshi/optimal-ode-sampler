@@ -45,6 +45,11 @@ Deviations from the official recipes (all forced by the backbone, or chosen by t
   Huber), 8 x batch 4 per Lion step, 1565 steps. Teacher: Euler-100 on the backbone's own (guided) velocity; defaults unchanged.
 - GAS: plain loop (training.py's update without its logging / evaluation); LD3, BezierFlow: CUDA-only parameter
   placement made device-aware, plots and GIFs disabled; --steps caps the official iteration budget.
+- Unconditional autoguided EDM2-S (edm2_uncond_autog; Directive J4), an EDM network on latents, which no official config covers: only the denoiser call
+  is ours. GS / GAS: solver blocks (teacher UniPC-20 bh1 logSNR, t_eps) of configs/edm/ffhq.yaml, training block (L1 on latents, latent discriminator, batch 8,
+  30,000 iterations) of configs/ldm. LD3: solver, time mode and teacher (UniPC-20 logSNR, scripts/gen_data.sh) of configs/ffhq.yml, training block (LPIPS on decoded
+  images, batch 1, rounds 2 + 3, lr_time_2 1e-3) of configs/latent_diff_imn.yml. AMED: launch.sh A.3 ImageNet (batch 64). DSS: the flow code through the
+  velocity (D - x) / (1 - t) of the denoiser. GITS: launch.sh A.2.
 - The frozen toy (results/experiments/toy2d/base.py) used simplified re-implementations; they are only a sanity check.
 """
 import contextlib
@@ -56,6 +61,7 @@ import os
 import pickle
 import sys
 import tempfile
+import time
 import types
 from pathlib import Path
 from typing import Callable
@@ -82,6 +88,13 @@ DIFF = THIRD / "diff-sampler"
 sys.path.append(str(THIRD / "pylib"))  # ml_collections, torch_ema, lion_pytorch (pure python, vendored)
 BIG = 1e8  # read-off level of flow time 0
 LABELLED = (backbones.Edm2, backbones.LatentFlow)
+
+
+def labelled(backbone: Backbone) -> bool:
+    """Class-conditional backbones; the unconditional EDM2 (a subclass of Edm2) is not one."""
+    return isinstance(backbone, LABELLED) and not isinstance(backbone, backbones.Edm2Uncond)
+
+
 _active = []
 
 
@@ -156,9 +169,16 @@ class Model:
         def velocity(x, t, y):
             return backbone.velocity(x.float().reshape(len(x), *shape), t, y).reshape(x.shape)
 
+        def velocity_of_denoiser(x, t, y):
+            """The rectified-flow velocity of a VE denoiser: x_t = t D + (1 - t) noise, sigma = (1 - t) / t, v = (D - x_t) / (1 - t). Above the
+            model's sigma_max (t < 1 / 81: the first call, at t = 0) the network is asked at sigma_max on the same noise."""
+            sigma = min((1 - float(t)) / max(float(t), 1e-12), backbone.a0)
+            u = x / t if sigma < backbone.a0 else x / (1 - t) * backbone.a0
+            return (denoise(u, torch.as_tensor(sigma, dtype=torch.float32, device=x.device), y) - x) / (1 - t)
+
         c, r = image_dims(shape)
-        return cls(denoise, velocity if hasattr(backbone, "velocity") else None, c, r, backbone.a_end, backbone.a0,
-                   1000 if isinstance(backbone, LABELLED) else 0, unet, native)
+        return cls(denoise, velocity if hasattr(backbone, "velocity") else velocity_of_denoiser if isinstance(backbone, backbones.Edm2Uncond) else None, c, r, backbone.a_end, backbone.a0,
+                   1000 if labelled(backbone) else 0, unet, native)
 
     def labels(self, y):
         if not self.label_dim or y is None:
@@ -216,7 +236,7 @@ def draws(backbone: Backbone, n: int, seed: int) -> tuple[torch.Tensor, torch.Te
     """Unit noise [n, C, H, W] and labels (None for unconditional backbones) from a seeded generator."""
     gen = torch.Generator().manual_seed(seed)
     noise = as_images(torch.randn(n, *sample_shape(backbone), generator=gen))
-    labels = torch.randint(1000, (n,), generator=gen) if isinstance(backbone, LABELLED) else None
+    labels = torch.randint(1000, (n,), generator=gen) if labelled(backbone) else None
     return noise.to(backbone.device), None if labels is None else labels.to(backbone.device)
 
 
@@ -224,10 +244,11 @@ class Official:
     """A learned baseline: fit() runs the official training, sample() the official sampler on a Model."""
 
     family, tableau = "diffusion", True
+    earlier_seconds, fit_start = 0.0, 0.0
 
     def __init__(self, backbone: Backbone, nfe: int, workdir: Path):
         self.backbone, self.nfe, self.workdir, self.device = backbone, nfe, Path(workdir), torch.device(backbone.device)
-        self.label_dim = 1000 if isinstance(backbone, LABELLED) else 0
+        self.label_dim = 1000 if labelled(backbone) else 0
         self.channels, self.resolution = image_dims(sample_shape(backbone))
         self.workdir.mkdir(parents=True, exist_ok=True)
 
@@ -277,6 +298,7 @@ class LD3(Official):
 
     def __init__(self, backbone, nfe, workdir, sigma_range: tuple[float, float] | None = None, init_grid: str = "logsnr", teacher_edm: bool = False):
         super().__init__(backbone, nfe, workdir)
+        self.latent = isinstance(backbone, backbones.Edm2Uncond)  # configs/latent_diff_imn.yml: LPIPS on decoded images, batch 1, rounds 2 + 3, lr_time_2 1e-3
         self.init_grid, self.teacher_edm = init_grid, teacher_edm  # opt-ins: "uniform_t" = grid uniform in flow time; teacher on the official EDM range 80 -> 0.002
         self.tr, self.ds, schedules, unipc = official(THIRD / "LD3", "trainer", "dataset", "noise_schedulers", "samplers.uni_pc")
         self.sigma_range = sigma_range or (backbone.a_end, backbone.a0)  # opt-in (sigma_min, sigma_max), e.g. the official EDM (0.002, 80)
@@ -309,7 +331,7 @@ class LD3(Official):
         """gen_data.py: UniPC (bh1, order 3), 20 steps on the EDM grid."""
         ns = self.teacher_ns
         solver = self.unipc(ns, variant="bh1")
-        t1, t2 = solver.prepare_timesteps(steps=20, t_start=ns.T, t_end=ns.eps, skip_type="edm", device=self.device)
+        t1, t2 = solver.prepare_timesteps(steps=20, t_start=ns.T, t_end=ns.eps, skip_type="logSNR" if self.latent else "edm", device=self.device)  # logSNR: scripts/gen_data.sh
         return solver.sample_simple(model_fn=self.model_fn(model, ns), x=ns.prior_transformation(z), timesteps=t1, timesteps2=t2, order=3, NFEs=20,
                                     condition=y, unconditional_condition=None).float()
 
@@ -319,17 +341,20 @@ class LD3(Official):
             self.t1, self.t2 = self.tr.discretize_model_wrapper(ones, zeros, self.ns.lambda_max, self.ns.lambda_min, self.ns, "lambda", 0.5)()
             return
         z, y = draws(self.backbone, 100, seed)
-        ref = self.teacher(model, z, y)
+        ref = torch.cat([self.teacher(model, z[i:i + 20], None if y is None else y[i:i + 20]) for i in range(0, 100, 20)]) if self.latent else self.teacher(model, z, y)
+        if self.latent:
+            ref = self.decode(ref)
         items = [[z[i].cpu() for i in range(100)], [z[i].cpu() for i in range(100)], [ref[i].cpu() for i in range(100)],
                  [None if y is None else y[i].cpu() for i in range(100)], [None] * 100]
         train, valid = (self.ds.LD3Dataset(*(col[part] for col in items)) for part in (slice(0, 50), slice(50, 100)))
         n, c, r = self.nfe, self.channels, self.resolution
         rgb = c == 3 and r > 1
-        cfg = self.tr.TrainingConfig(train_data=train, valid_data=valid, train_batch_size=2, valid_batch_size=150, lr_time_1=0.005, lr_time_2=round(0.1 / n, 8),
+        cfg = self.tr.TrainingConfig(train_data=train, valid_data=valid, train_batch_size=1 if self.latent else 2, valid_batch_size=50 if self.latent else 150,
+                                     lr_time_1=0.005, lr_time_2=round((0.001 if self.latent else 0.1) / n, 8),
                                      shift_lr=round(3.0 * 4 / n, 8), shift_lr_decay=0.5, min_lr_time_1=5e-5, min_lr_time_2=1e-6, win_rate=0.5, patient=5,
-                                     lr2_patient=5, lr_time_decay=0.8, momentum_time_1=0.9, weight_decay_time_1=0.0, loss_type="LPIPS" if rgb else "L2",
+                                     lr2_patient=5, lr_time_decay=0.8, momentum_time_1=0.9, weight_decay_time_1=0.0, loss_type="LPIPS" if rgb or self.latent else "L2",
                                      visualize=False, no_v1=False)
-        mc = self.tr.ModelConfig(net=self.model_fn(model), decoding_fn=lambda x: x, noise_schedule=self.ns, solver=self.unipc(self.ns, variant="bh1"),
+        mc = self.tr.ModelConfig(net=self.model_fn(model), decoding_fn=self.decode if self.latent else lambda x: x, noise_schedule=self.ns, solver=self.unipc(self.ns, variant="bh1"),
                                  solver_name="uni_pc", order=3, steps=n, prior_bound=round(0.001 * r * r * c / n**2, 8), resolution=r, channels=c,
                                  time_mode="lambda", solver_extra_params={}, snapshot_path=str(self.workdir), device=self.device)
         torch.manual_seed(seed)  # the official mains seed everything
@@ -337,9 +362,13 @@ class LD3(Official):
         trainer = capped(self.tr.LD3Trainer, steps)(mc, cfg)
         trainer.params1.data.copy_(self.init_logits()[0])
         with contextlib.suppress(StopTraining):
-            trainer.train(2, 5)
+            trainer.train(2, 3 if self.latent else 5)
         best = torch.load(self.workdir / "best_v2.pt", map_location=self.device)["best_t_steps"]
         self.t1, self.t2 = best[: n + 1], best[n + 1:]
+
+    def decode(self, x):
+        """Images in [-1, 1] of latents, two at a time (each chunk recomputed in backward)."""
+        return torch.cat([torch.utils.checkpoint.checkpoint(lambda c: self.backbone.images(c) * 2 - 1, c, use_reentrant=False) for c in x.float().split(2)])
 
     def sample(self, model, z, y):
         solver = self.unipc(self.ns, variant="bh1")
@@ -415,6 +444,12 @@ class GS(Official):
             importlib.import_module(f"torch_utils.ops.{op}")._init = lambda: False
         name = backbone.name if (THIRD / "GAS" / "configs" / "edm" / f"{backbone.name}.yaml").exists() else "ffhq" if self.rgb and self.resolution == 64 else "cifar10"
         self.config = ConfigDict(yaml.safe_load((THIRD / "GAS" / "configs" / "edm" / f"{name}.yaml").read_text()))
+        if isinstance(backbone, backbones.Edm2Uncond):  # an EDM network on latents: solver blocks of configs/edm, training block of configs/ldm (ImageNet, LSUN: identical)
+            self.config = ConfigDict(yaml.safe_load((THIRD / "GAS" / "configs" / "edm" / "ffhq.yaml").read_text()))
+            latent = yaml.safe_load((THIRD / "GAS" / "configs" / "ldm" / "cin256-v2.yaml").read_text())
+            self.config.training.update(latent["training"])
+            self.config.dataset.batch_size = latent["dataset"]["batch_size"]
+            self.config.student_solver_config.loss_config.update(latent["student_solver_config"]["loss_config"])
         loss = self.config.student_solver_config.loss_config
         loss.loss_type = "GAS" if self.adversarial else "GS"
         if not self.rgb:
@@ -454,17 +489,32 @@ class GS(Official):
         n = 5000 if self.adversarial and not (self.rgb and self.resolution == 32) else 1400  # README: --train_size
         z, y = draws(self.backbone, n, seed)
         teacher = self.edm_model(model, cfg.teacher_solver_config.t_eps)
+        resume = self.workdir / "state.pt"  # written every 2,000 steps on the latent model (runs of up to a day)
+        state = torch.load(resume, map_location="cpu", weights_only=False) if resume.exists() else None
         with torch.no_grad():
-            ref = torch.cat([self.algs.uni_pc_sampler(teacher, zc, cfg.teacher_solver_config, condition=None if y is None else y[i:i + len(zc)])[1]
-                             for i, zc in zip(range(0, n, 250), z.split(250))])
+            ref = state["ref"].to(self.device) if state else torch.cat([
+                self.algs.uni_pc_sampler(teacher, zc, cfg.teacher_solver_config, condition=None if y is None else y[i:i + len(zc)])[1] for i, zc in zip(range(0, n, 250), z.split(250))])
         torch.manual_seed(seed)
         self.student = self.edm_model(model, cfg.student_solver_config.t_eps)
         self.gs = (self.wrappers.GSWrapper if self.rgb else self.wrappers.GSWrapperLatent)(self.student, cfg.student_solver_config).to(self.device).eval()
         opt = torch.optim.Adam(self.gs.parameters(), lr=cfg.training.lr)
         ema = ExponentialMovingAverage(self.gs.parameters(), decay=cfg.training.ema_decay)
-        gen, step, total = torch.Generator().manual_seed(seed), 0, steps or cfg.training.n_iters
+        gen, step, total, skip = torch.Generator().manual_seed(seed), 0, steps or cfg.training.n_iters, 0
+        if state:
+            self.gs.load_state_dict(state["gs"])
+            opt.load_state_dict(state["opt"])
+            ema.load_state_dict(state["ema"])
+            if self.adversarial:
+                self.gs.adv_loss.Opt.load_state_dict(state["disc_opt"])
+            step, skip, self.earlier_seconds = state["step"], state["step"] % (n // cfg.dataset.batch_size), state["seconds"]
+            gen.set_state(state["gen"])
+            print(f"resumed at step {step}", flush=True)
+        start = time.time()
         while step < total:
-            for idx in torch.randperm(n, generator=gen).split(cfg.dataset.batch_size):
+            epoch = gen.get_state()
+            for k, idx in enumerate(torch.randperm(n, generator=gen).split(cfg.dataset.batch_size)):
+                if k < skip:
+                    continue
                 if len(idx) < cfg.dataset.batch_size or step == total:
                     break
                 idx = idx.to(self.device)
@@ -478,7 +528,12 @@ class GS(Official):
                 ema.update(self.gs.parameters())
                 step += 1
                 if step % 100 == 0:
-                    print(f"step {step} loss {loss.item():.4g}", flush=True)
+                    print(f"step {step} loss {loss.item():.4g} {time.time() - start:.0f}s", flush=True)
+                if step % 2000 == 0 and isinstance(self.backbone, backbones.Edm2Uncond):
+                    saved = dict(step=step, seconds=self.earlier_seconds + time.time() - self.fit_start, gen=epoch, ref=ref.cpu(), gs=self.gs.state_dict(), opt=opt.state_dict(), ema=ema.state_dict())
+                    torch.save(saved | (dict(disc_opt=self.gs.adv_loss.Opt.state_dict()) if self.adversarial else {}), f"{resume}.tmp")
+                    os.replace(f"{resume}.tmp", resume)
+            skip = 0
         ema.copy_to(self.gs.parameters())
 
     def sample(self, model, z, y):
@@ -696,16 +751,17 @@ class AMED(Official):
             raise ValueError("AMED reads U-Net bottleneck features: EDM / EDM2 backbones only")
         self.loop, self.solvers, self.dnnlib, _, _ = official(DIFF / "amed-solver-main", "training.training_loop", "solvers_amed", "dnnlib",
                                                               "training.networks", "training.loss")
+        self.batch = 64 if isinstance(backbone, backbones.Edm2Uncond) else 128  # launch.sh: ImageNet 64, CIFAR-10 128
         self.afs = nfe % 2 == 1  # odd NFE use the analytical first step, as the EDM2 port; NFE = 2 (num_steps - 1) - afs
         self.settings = dict(num_steps=(nfe + self.afs) // 2 + 1, afs=self.afs, schedule_type="time_uniform", schedule_rho=1)
 
     def fit(self, model, seed, steps):
-        kimg = 10 if steps is None else steps * 128 / 1000
+        kimg = 10 if steps is None else steps * self.batch / 1000
         e = self.dnnlib.EasyDict
         self.loop.create_model = lambda *args, **kwargs: model
         with one_process():
             self.loop.training_loop(
-                run_dir=str(self.workdir), seed=seed, batch_size=128, total_kimg=kimg, kimg_per_tick=1, snapshot_ticks=kimg, state_dump_ticks=kimg,
+                run_dir=str(self.workdir), seed=seed, batch_size=self.batch, total_kimg=kimg, kimg_per_tick=1, snapshot_ticks=kimg, state_dump_ticks=kimg,
                 dataset_name=self.backbone.name, guidance_type=None, guidance_rate=0.0, device=self.device,
                 AMED_kwargs=e(class_name="training.networks.AMED_predictor", sampler_stu="amed", sampler_tea="heun", M=1, guidance_type=None, guidance_rate=0.0,
                               dataset_name=self.backbone.name, scale_dir=0.01, scale_time=0, max_order=3, predict_x0=True, lower_order_final=True,
@@ -770,8 +826,11 @@ def train(backbone: Backbone, name: str, nfe: int, seed: int, steps: int | None,
     the official sampler state. The summary records the learned parameters and the official-vs-read-off check."""
     method = METHODS[name](backbone, nfe, Path(out).with_suffix(".work"), **{k: v for k, v in (options or {}).items() if k in ("sigma_range", "init_grid", "teacher_edm")})
     model = Model.of(backbone)
+    method.fit_start = time.time()
     method.fit(model, seed, steps)
+    seconds = method.earlier_seconds + time.time() - method.fit_start
     control = dict(model=backbone.name, method=name, nfe=nfe, seed=seed, steps=steps, family=method.family, learned=method.state(), **{k: v for k, v in (options or {}).items() if k not in ("sigma_range", "init_grid", "teacher_edm")})
+    control["timing"] = dict(train_gpu_seconds=round(seconds, 1), gpu=torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu", note="official training including its teacher samples")
     if hasattr(method, "method_version"):
         control["method_version"] = method.method_version
     if not method.tableau:
@@ -779,6 +838,8 @@ def train(backbone: Backbone, name: str, nfe: int, seed: int, steps: int | None,
             control["raw_net_equivalence"] = amed_raw_equivalence(method, model)
         return control
     a, B, s = read_off(method)
+    if isinstance(backbone, backbones.Edm2Uncond) and method.family == "flow":  # the start at t = 0: Model.velocity_of_denoiser asks the network at sigma_max
+        a[0], s[0] = a[0].clamp(max=backbone.a0), s[0].clamp(max=backbone.a0)
     return dict(control, a=a, B=B, s=s, equivalence=equivalence(method, model, a, B, s))
 
 
