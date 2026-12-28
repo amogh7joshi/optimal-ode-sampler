@@ -181,9 +181,11 @@ class Model:
         def velocity_of_denoiser(x, t, y):
             """The rectified-flow velocity of a VE denoiser: x_t = t D + (1 - t) noise, sigma = (1 - t) / t, v = (D - x_t) / (1 - t). Above the
             model's sigma_max (t < 1 / 81: the first call, at t = 0) the network is asked at sigma_max on the same noise."""
-            sigma = min((1 - float(t)) / max(float(t), 1e-12), backbone.a0)
-            u = x / t if sigma < backbone.a0 else x / (1 - t) * backbone.a0
-            return (denoise(u, torch.as_tensor(sigma, dtype=torch.float32, device=x.device), y) - x) / (1 - t)
+            if float(t.detach() if torch.is_tensor(t) else t) * (1 + backbone.a0) <= 1:
+                sigma, u = torch.tensor(backbone.a0, dtype=torch.float32, device=x.device), x / (1 - t) * backbone.a0
+            else:  # differentiable in t: DSS learns its time steps through the network's level as well
+                sigma, u = torch.as_tensor((1 - t) / t, dtype=torch.float32, device=x.device), x / t
+            return (denoise(u, sigma, y) - x) / (1 - t)
 
         c, r = image_dims(shape)
         return cls(denoise, velocity if hasattr(backbone, "velocity") else velocity_of_denoiser if isinstance(backbone, backbones.Edm2Uncond) else None, c, r, backbone.a_end, backbone.a0,
@@ -589,6 +591,16 @@ class CondOnly:
         return torch.cat([v, v])
 
 
+class Served:
+    """Stands in for DSS's teacher sampler: returns the trajectory already computed for the current noises."""
+
+    def __init__(self, box):
+        self.box, self.guidance = box, 1.0
+
+    def __call__(self, net, images, labels, return_x_trajectory=False):
+        return self.box.trajectory
+
+
 class DSS(Official):
     """DSS: official NeuralSolver search (raw time deltas and velocity coefficients) against Euler-100 trajectories.
 
@@ -663,18 +675,34 @@ class DSS(Official):
         trainer = self.training.TrajsReWeightTrainer(min_cfg_aug=1.0, max_cfg_aug=1.0)
         trainer.setup(target, self.source)
         opt = Lion(self.source.parameters(), lr=1e-2, weight_decay=0.0)
-        net, accum = CondOnly(model), 8
-        for it in range(steps or 1565):
+        net, accum, first, resume = CondOnly(model), 8, 0, self.workdir / "state.pt"
+        shared = isinstance(self.backbone, backbones.Edm2Uncond)  # teacher run once on the 8 x 4 noises of a step, then served in fours: same gradient, faster
+        if shared:
+            teacher = types.SimpleNamespace(guidance=1.0)
+            trainer.target_sampler = Served(teacher)
+            if resume.exists():
+                state = torch.load(resume, weights_only=False)
+                self.source.load_state_dict(state["source"])
+                opt.load_state_dict(state["opt"])
+                first, self.earlier_seconds = state["step"], state["seconds"]
+        for it in range(first, steps or 1565):
             opt.zero_grad()
-            tot = 0.0
-            for k in range(accum):
-                z, y = draws(self.backbone, 4, seed * 100000 + it * accum + k)
+            tot, parts = 0.0, [draws(self.backbone, 4, seed * 100000 + it * accum + k) for k in range(accum)]
+            if shared:
+                with torch.no_grad():
+                    z = torch.cat([p[0] for p in parts])
+                    trajectory = target(net, z, self.dummy_labels(len(z)), return_x_trajectory=True)
+            for k, (z, y) in enumerate(parts):
+                if shared:
+                    teacher.trajectory = [x[4 * k:4 * k + 4] for x in trajectory]
                 loss = trainer([net], z, self.dummy_labels(4) if y is None else y)["loss"] / accum
                 loss.backward()
                 tot += loss.item()
             opt.step()
             if (it + 1) % 50 == 0:
-                print(f"step {it + 1} loss {tot:.4g} dt {torch.softmax(self.source._raw_timedeltas, 0).tolist()}", flush=True)
+                print(f"step {it + 1} loss {tot:.4g} dt {torch.softmax(self.source._raw_timedeltas, 0).tolist()} {time.time() - self.fit_start:.0f}s", flush=True)
+            if shared and (it + 1) % 200 == 0:
+                torch.save(dict(step=it + 1, seconds=self.earlier_seconds + time.time() - self.fit_start, source=self.source.state_dict(), opt=opt.state_dict()), resume)
 
     def sample(self, model, z, y):
         return self.source(CondOnly(model), z, self.dummy_labels(len(z)) if y is None else y)
