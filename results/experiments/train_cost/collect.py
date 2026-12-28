@@ -15,7 +15,7 @@ rows, missing = [], []
 
 
 def add(quantity, method, model, nfe, status, gpu, seconds, source, seed="", row="run", gpus=1, note="", bound=""):
-    rows.append(dict(quantity=quantity, method=method, model=model, nfe=nfe, row=row, seed=seed, status=status, gpu=gpu, gpus=gpus, bound=bound, gpu_seconds=seconds, gpu_hours=seconds / 3600, source=source, note=note))
+    rows.append(dict(quantity=quantity, method=method, model=model, nfe=nfe, row=row, seed=seed, status=status, gpu=gpu, gpus=gpus, bound=bound, gpu_seconds=seconds, gpu_hours="" if seconds == "" else seconds / 3600, source=source, note=note))
 
 
 for model, name in NAMES.items():
@@ -46,6 +46,7 @@ for n in (3, 4, 5):
         add("training", "Ours, arm 3", NAMES["sit"], n, "measured", t["gpu"], t["train_gpu_seconds"], str(p.relative_to(M.parents[1])), 123, row="H100 timing run", note="timing only, never scored")
     else:
         missing.append(p.stem)
+        add("training", "Ours, arm 3", NAMES["sit"], n, "pending", H100, "", "", 123, row="H100 timing run", note="job queued")
 add("training", "DSS", "FlowDCN-B/2, ImageNet-256", "", "reported", "NVIDIA H20", 30 * 60 * 8, "DSS (arXiv 2505.21114), p. 6, Sec. 7: about 30 minutes on 8 x H20, 50,000 samples", gpus=8, bound="about", note="NFE not stated")
 for model, folder in (("sit", "sit_xl2"), ("flowdcn", "flowdcn")):
     for n in (3, 4, 5, 6):
@@ -62,9 +63,15 @@ for n in (3, 4, 5, 6):
     add("training", "GAS", NAMES["edm2"], n, "measured", H100, c["gpu_min"] * 60, str(p.relative_to(M.parents[1])), 0, note="30,000 iterations, 5,000 teacher samples not included; the main table's run")
 for data, seconds in (("CIFAR-10", 32.78), ("FFHQ-64", 62.79), ("ImageNet-64", 85.07), ("LSUN Bedroom-256, latent", 639.78), ("LAION, Stable Diffusion 1.4", 901.62)):
     add("schedule search", "GITS", data, "", "reported", "NVIDIA A100", seconds, GITS, note="no training: one search gives the schedule; none of the paper's models is ours")
-for p in sorted((E / "sampling").glob("*.json")):
+METHODS = dict(ours_arm3="Ours, arm 3", ours_s2="Ours, base solver S2", dss="DSS", gas="GAS", gits="GITS (iPNDM)", unipc3="UniPC-3")
+for x in ("sit_ours_arm3", "sit_ours_s2", "sit_dss", "sit_unipc3", "edm2_ours_arm3", "edm2_ours_s2", "edm2_gas", "edm2_gits", "edm2_unipc3"):  # train_cost/submit.sh
+    p, (model, key) = E / f"sampling/{x}.json", x.split("_", 1)
+    method = METHODS[key]
+    if not p.exists():
+        missing.append(x)
+        add("sampling, 50,000 samples", method, NAMES[model], 4, "pending", H100, "", "", note="job queued")
+        continue
     t = json.loads(p.read_text())
-    method = dict(ours_arm3="Ours, arm 3", ours_s2="Ours, base solver S2", dss="DSS", gas="GAS", gits="GITS (iPNDM)", unipc3="UniPC-3")[p.stem.split("_", 1)[1]]
     for what, s in (("sampling, 50,000 samples", t["sample_seconds"]), ("VAE decode, 50,000 samples", t["decode_seconds"])):
         add(what, method, NAMES[t["model"]], 4, "measured", t["gpu"], s, str(p.relative_to(M.parents[1])), note=f"batch {t['batch']}" + ("" if what[0] == "s" else f", scaled from {t['decode_timed_on']} samples"))
 (E / "tracker").mkdir(exist_ok=True)
@@ -73,6 +80,8 @@ with open(E / "tracker/train_cost.csv", "w", newline="") as f:
     w.writeheader()
     w.writerows({k: f"{v:.5g}" if isinstance(v, float) else v for k, v in r.items()} for r in rows)
 for r in rows:
-    if r["row"] in ("mean", "H100 timing run") or r["method"] in ("DSS", "GAS", "GITS") or r["quantity"] != "training":
+    if r["status"] == "pending":
+        print("pending", r["quantity"], r["method"], r["model"], r["nfe"])
+    elif r["row"] in ("mean", "H100 timing run") or r["method"] in ("DSS", "GAS", "GITS") or r["quantity"] != "training":
         print(f"{r['quantity'][:18]:18s} {r['method']:22s} {r['model']:30s} N{r['nfe']} {r['status']:9s} {r['gpu']:24s} {r['gpu_hours']:.2f} h")
 print("missing", missing)
