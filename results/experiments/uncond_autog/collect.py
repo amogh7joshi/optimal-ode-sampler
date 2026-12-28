@@ -9,12 +9,14 @@ import statistics as st
 import sys
 from pathlib import Path
 
+import collect_ours
+
 M = Path("/scratch/gpfs/FHEIDE/AJOSHI/workspace/oc_ode_sampler")
 E = M / "results/experiments/uncond_autog"
 METRICS = dict(fid="fid50k", fd_dinov2="fd_dinov2", precision="precision", recall="recall", inception_score="inception_score")
 DIGITS = dict(fid=3, fd_dinov2=2, precision=4, recall=4, inception_score=2)
 METHOD = "Published sampler (Heun)"
-NAMES = dict(fid="FID-50k", fd_dinov2="FD-DINOv2", precision="precision (Inception, k = 3)", recall="recall (Inception, k = 3)", inception_score="Inception Score (10 splits)")
+NAMES = dict(heldout="held-out MMD", fid="FID-50k", fd_dinov2="FD-DINOv2", precision="precision (Inception, k = 3)", recall="recall (Inception, k = 3)", inception_score="Inception Score (10 splits)")
 
 
 def published() -> list[dict]:
@@ -44,6 +46,29 @@ def solvers() -> list[dict]:
     return rows
 
 
+def checks() -> list[dict]:
+    """J1b (kind = check): the unconditional solvers and the published sampler at more calls (50k), the same solver code on conditional EDM2 (10k; 50k at
+    6 calls) next to the main benchmark's FID-50k of the cell."""
+    label = lambda s: SOLVERS.get(s, METHOD)  # noqa: E731
+    bench = {(r["method_key"], int(r["nfe"])): float(r["value"]) for r in csv.DictReader(open(M / "results/experiments/recipe_v2/tracker/main_benchmark_v2.csv"))
+             if r["model_key"] == "edm2" and r["metric"] == "fid50k" and r["method_key"] in SOLVERS and r["value"]}
+    cells = [(s, n, 50000, None, E / f"scores/edm2uncondautog_{n}steps_{s}_50k.json") for n in (8, 16, 32) for s in ("dpmpp3m", "unipc3")]
+    cells += [("published", n, 50000, None, E / f"scores/edm2uncondautog_{n}calls_published_50k.json") for n in (15, 31)]
+    cells += [(s, n, c, bench[s, n], E / f"check/edm2_{n}steps_{s}_{c // 1000}k.json") for n, c in ((4, 10000), (6, 10000), (6, 50000)) for s in ("dpmpp3m", "unipc3")]
+    rows = []
+    for s, n, count, ref, f in cells:
+        d = json.loads(f.read_text())
+        assert d["n"] == count and d["nfe"] == n and not d["code_dirty"] and d["model"] == ("edm2" if ref else "edm2_uncond_autog") and d["code_commit"].startswith("a614d51"), f
+        rows.append(dict(key=f"check_{'cond_' if ref else ''}{s}_{n}_{count // 1000}k", method=label(s), nfe=n, seed=f"0-{count - 1}", kind="check", model="conditional EDM2-S" if ref else "",
+                         samples=count, **{c: round(d[k], 6) for k, c in METRICS.items()}, benchmark_fid50k=ref or "",
+                         difference_percent=round(100 * (d["fid"] / ref - 1), 2) if ref else "", n_seeds=1, source=f"{f.parent.name}/{f.name}", code_commit=d["code_commit"][:7]))
+    return rows
+
+
+def ours() -> list[tuple[dict, list[dict]]]:
+    return [(m, runs) for runs, m in collect_ours.cells().values()]
+
+
 def mean(rows: list[dict]) -> dict:
     r = rows[0]
     out = dict(key=f"{r['key'].rsplit('_', 1)[0]}_mean", method=r["method"], nfe=r["nfe"], seed="mean", kind=r["kind"], n_seeds=len(rows))
@@ -58,19 +83,28 @@ def register(cells: list[tuple[dict, list[dict]]]) -> None:
     with open(path, newline="") as f:
         reader = csv.DictReader(f)
         old, fields = list(reader), reader.fieldnames
-    have = {(r["nfe"], r["method"]) for r in old if r["feeds"] == feeds}
+    have = {r["plain_name"] for r in old if r["feeds"] == feeds}
     row_id, new = max(int(r["row_id"][1:]) for r in old), []
     for m, runs in cells:
-        if (str(m["nfe"]), m["method"]) in have:
-            continue
-        for k, c in METRICS.items():
-            note = "seeds = three noise sets (0-49999, 50000-99999, 100000-149999), no training" if m["kind"] == "ceiling" else "one run, noise seeds 0-49999, no training"
+        kind, count = m["kind"], m.get("samples", 50000)
+        conditional = bool(m.get("model"))
+        for k, c in (METRICS | (dict(heldout="heldout_mmd") if kind == "ours" else {})).items():
+            metric = NAMES[k] if count == 50000 else NAMES[k].replace("50k", "10k")
+            name = f"{m['method']}, {m['nfe']} calls, {'conditional EDM2-S, solver-code check' if conditional else 'unconditional autoguided EDM2-S'}{f', {count // 1000}k samples' if count != 50000 else ''} [{metric}]"
+            if name in have or (kind == "ceiling" and any("published 63-call" in h for h in have)):
+                continue
+            note = {"ceiling": "seeds = three noise sets, no training", "solver": "one run, noise seeds 0-49999, no training", "check": "one run, solver check (Directive J1b)",
+                    "ours": "recipe_v2; training seeds 123-125 share one pool of 1,000 calibration noises"}[kind]
             row_id += 1
-            new.append(dict(row_id=f"R{row_id:04d}", plain_name=f"{m['method']}, {m['nfe']} calls, unconditional autoguided EDM2-S [{NAMES[k]}]", claim="benchmark", feeds=feeds,
-                            model="EDM2-S unconditional · ImageNet-512 · autoguidance 2.85", nfe=m["nfe"], method=m["method"], cfg="autoguidance 2.85", seeds=len(runs),
-                            value=round(m[c], DIGITS[k]), sd=round(m[c + "_sd"], DIGITS[k]) if c + "_sd" in m else "", metric=NAMES[k],
-                            protocol="50k samples per run; NFE = guided evaluations (main + guider)", results_files="; ".join(f"results/experiments/uncond_autog/scores/{r['source']}" for r in runs),
-                            code_commit=runs[0]["code_commit"], internal_names="edm2_uncond_autog", status="canonical", notes=note))
+            new.append(dict(row_id=f"R{row_id:04d}", plain_name=name, claim="benchmark", feeds=feeds,
+                            model="EDM2-S · ImageNet-512 · autoguidance 1.4" if conditional else "EDM2-S unconditional · ImageNet-512 · autoguidance 2.85", nfe=m["nfe"], method=m["method"],
+                            cfg="autoguidance 1.4" if conditional else "autoguidance 2.85", seeds=len(runs), cost="MMD" if kind == "ours" else "",
+                            control_space=("S2 full-history" + (", analytic first step" if "AFS" in m["method"] else "")) if kind == "ours" else "", endpoint="free" if kind == "ours" else "",
+                            value=f"{m[c]:.4g}" if k == "heldout" else round(m[c], DIGITS[k]), sd="" if c + "_sd" not in m else f"{m[c + '_sd']:.2g}" if k == "heldout" else round(m[c + "_sd"], DIGITS[k]),
+                            metric=metric, protocol="1,000 test noises against the first 2,000 rows of the teacher bank" if k == "heldout" else f"{count // 1000}k samples per run; NFE = guided evaluations (main + guider)",
+                            control_files="; ".join(f"results/experiments/uncond_autog/controls/{r['source'].removesuffix('_50k.json')}.json" for r in runs) if kind == "ours" else "",
+                            results_files="; ".join("results/experiments/uncond_autog/" + (r["source"] if "/" in r["source"] else "scores/" + r["source"]) for r in runs),
+                            code_commit=runs[0]["code_commit"], internal_names="edm2" if conditional else "edm2_uncond_autog", status="diagnostic-only" if kind == "check" else "canonical", notes=note))
     if new:
         with open(path, "a", newline="") as f:
             csv.DictWriter(f, fields, restval="", lineterminator="\r\n" if b"\r\n" in path.read_bytes()[:2000] else "\n").writerows(new)
@@ -82,10 +116,12 @@ if __name__ == "__main__":
     assert len(rows) == 3
     m = mean(rows)
     (E / "tracker").mkdir(exist_ok=True)
-    fields = ["key", "method", "nfe", "seed", "kind", *METRICS.values(), *[c + "_sd" for c in METRICS.values()], "n_seeds", "source", "code_commit"]
+    free, trained, check = solvers(), ours(), checks()
+    table = [*rows, m, *free, *(r for mean_row, runs in trained for r in (*runs, mean_row)), *check]
+    fields = list(dict.fromkeys(k for r in table for k in r))
     with open(E / "tracker/uncond_autog.csv", "w", newline="") as f:
         out = csv.DictWriter(f, fields, restval="", lineterminator="\n")
         out.writeheader()
-        out.writerows([*rows, m, *(free := solvers())])
+        out.writerows({k: f"{v:.6g}" if isinstance(v, float) else v for k, v in r.items()} for r in table)
     if "--register" in sys.argv:
-        register([(m, rows), *((r, [r]) for r in free)])
+        register([(m, rows), *((r, [r]) for r in free), *trained, *((r, [r]) for r in check)])
