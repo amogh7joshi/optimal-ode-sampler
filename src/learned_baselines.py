@@ -161,6 +161,15 @@ class Model:
         shape = sample_shape(backbone)
         net = getattr(backbone, "net", None)
         unet = net.model if isinstance(backbone, backbones.PixelEdm) else types.SimpleNamespace(enc=net.unet.enc) if isinstance(backbone, backbones.Edm2) else None
+        if isinstance(backbone, backbones.Edm2Uncond):  # AMED reads '8x8_block3' of unconditional EDM U-Nets; EDM2's last 8 x 8 block is block 2. In float32.
+            if not hasattr(backbone, "bottleneck"):
+                backbone.bottleneck = torch.nn.Identity()
+
+                def tap(module, args, out):
+                    backbone.bottleneck(out.float())
+
+                net.unet.enc["8x8_block2"].register_forward_hook(tap)
+            unet = types.SimpleNamespace(enc={"8x8_block3": backbone.bottleneck})
         native = (float(net.sigma_min), float(net.sigma_max)) if isinstance(backbone, backbones.PixelEdm) else None
 
         def denoise(x, s, y):  # float32 in and out, as the EDM networks cast their input
