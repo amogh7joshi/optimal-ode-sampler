@@ -73,7 +73,7 @@ for x in ("sit_ours_arm3", "sit_ours_s2", "sit_dss", "sit_unipc3", "edm2_ours_ar
         continue
     t = json.loads(p.read_text())
     for what, s in (("sampling, 50,000 samples", t["sample_seconds"]), ("VAE decode, 50,000 samples", t["decode_seconds"])):
-        add(what, method, NAMES[t["model"]], 4, "measured", t["gpu"], s, str(p.relative_to(M.parents[1])), note=f"batch {t['batch']}" + ("" if what[0] == "s" else f", scaled from {t['decode_timed_on']} samples"))
+        add(what, method, NAMES[t["model"]], 4, "measured", t["gpu"], s, str(p.relative_to(M.parents[1])), note=f"batch {t['batch']}" + ("" if what[0] == "s" else f", scaled from {t['decode_timed_on']} samples" + ("; same VAE as the other methods, run through the official code path: the difference is the code path, not the method" if t["official"] else "")))
 (E / "tracker").mkdir(exist_ok=True)
 with open(E / "tracker/train_cost.csv", "w", newline="") as f:
     w = csv.DictWriter(f, list(rows[0]))
