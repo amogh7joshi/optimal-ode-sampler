@@ -65,6 +65,32 @@ def checks() -> list[dict]:
     return rows
 
 
+LEARNED = dict(gas="GAS", gs="GS", amed="AMED", ld3="LD3", dss="DSS", gits="GITS")
+FAILED = {("gs", 5), ("gs", 6)}  # loss stuck at the 3-call level from step ~1,000
+
+
+def learned() -> list[dict]:
+    """J4: one run per learned baseline and NFE, its official recipe on this model."""
+    rows = []
+    for n in (3, 4, 5, 6):
+        for s, label in LEARNED.items():
+            name = f"edm2uncondautog_{n}steps_{s}_official_seed0"
+            d, c = json.loads((E / f"scores/{name}_50k.json").read_text()), json.loads((E / f"controls/{name}.json").read_text())
+            assert d["n"] == 50000 and d["nfe"] == n and c["method"] == s and c["steps"] is None and "H100" in c["timing"]["gpu"] and not d["code_dirty"] and not c["code_dirty"], name
+            rows.append(dict(key=f"{s}_{n}", method=label, nfe=n, seed="0", kind="learned_baseline", **{v: round(d[k], 6) for k, v in METRICS.items()}, train_gpu_s=c["timing"]["train_gpu_seconds"],
+                             gpu=c["timing"]["gpu"], note="training did not converge" if (s, n) in FAILED else "", n_seeds=1, source=f"{name}_50k.json", code_commit=d["code_commit"][:7]))
+    return rows
+
+
+def teachers() -> list[dict]:
+    out = []
+    for f, label, n in (("20calls_teachergas", "UniPC-20, teacher of GAS and GS", 20), ("100calls_teacherdss", "Euler-100 on flow time, teacher of DSS", 100)):
+        d = json.loads((E / f"scores/edm2uncondautog_{f}_50k.json").read_text())
+        assert d["n"] == 50000 and not d["code_dirty"], f
+        out.append(dict(key=f"teacher_{n}", method=label, nfe=n, seed="0-49999", kind="teacher", **{v: round(d[k], 6) for k, v in METRICS.items()}, n_seeds=1, source=f"edm2uncondautog_{f}_50k.json", code_commit=d["code_commit"][:7]))
+    return out
+
+
 def ours() -> list[tuple[dict, list[dict]]]:
     return [(m, runs) for runs, m in collect_ours.cells().values()]
 
@@ -94,17 +120,17 @@ def register(cells: list[tuple[dict, list[dict]]]) -> None:
             if name in have or (kind == "ceiling" and any("published 63-call" in h for h in have)):
                 continue
             note = {"ceiling": "seeds = three noise sets, no training", "solver": "one run, noise seeds 0-49999, no training", "check": "one run, solver check (Directive J1b)",
-                    "ours": "recipe_v2; training seeds 123-125 share one pool of 1,000 calibration noises"}[kind]
+                    "learned_baseline": "official recipe, one run, seed 0" + ("; " + m["note"] if m.get("note") else ""), "teacher": "teacher of a learned baseline, sampled on this model", "ours": "recipe_v2; training seeds 123-125 share one pool of 1,000 calibration noises"}[kind]
             row_id += 1
             new.append(dict(row_id=f"R{row_id:04d}", plain_name=name, claim="benchmark", feeds=feeds,
                             model="EDM2-S · ImageNet-512 · autoguidance 1.4" if conditional else "EDM2-S unconditional · ImageNet-512 · autoguidance 2.85", nfe=m["nfe"], method=m["method"],
                             cfg="autoguidance 1.4" if conditional else "autoguidance 2.85", seeds=len(runs), cost="MMD" if kind == "ours" else "",
-                            control_space=("S2 full-history" + (", analytic first step" if "AFS" in m["method"] else "")) if kind == "ours" else "", endpoint="free" if kind == "ours" else "",
+                            control_space=("S2 full-history" + (", analytic first step" if "AFS" in m["method"] else ", fixed analytic first step, first sum free" if "final" in m["method"] else "")) if kind == "ours" else "", endpoint="free" if kind == "ours" else "",
                             value=f"{m[c]:.4g}" if k == "heldout" else round(m[c], DIGITS[k]), sd="" if c + "_sd" not in m else f"{m[c + '_sd']:.2g}" if k == "heldout" else round(m[c + "_sd"], DIGITS[k]),
                             metric=metric, protocol="1,000 test noises against the first 2,000 rows of the teacher bank" if k == "heldout" else f"{count // 1000}k samples per run; NFE = guided evaluations (main + guider)",
-                            control_files="; ".join(f"results/experiments/uncond_autog/controls/{r['source'].removesuffix('_50k.json')}.json" for r in runs) if kind == "ours" else "",
+                            control_files="; ".join(f"results/experiments/uncond_autog/controls/{r['source'].removesuffix('_50k.json')}.json" for r in runs) if kind in ("ours", "learned_baseline") else "",
                             results_files="; ".join("results/experiments/uncond_autog/" + (r["source"] if "/" in r["source"] else "scores/" + r["source"]) for r in runs),
-                            code_commit=runs[0]["code_commit"], internal_names="edm2" if conditional else "edm2_uncond_autog", status="diagnostic-only" if kind == "check" else "canonical", notes=note))
+                            code_commit=runs[0]["code_commit"], internal_names="edm2" if conditional else "edm2_uncond_autog", status="diagnostic-only" if kind in ("check", "teacher") else "canonical", notes=note))
     if new:
         with open(path, "a", newline="") as f:
             csv.DictWriter(f, fields, restval="", lineterminator="\r\n" if b"\r\n" in path.read_bytes()[:2000] else "\n").writerows(new)
@@ -116,7 +142,7 @@ if __name__ == "__main__":
     assert len(rows) == 3
     m = mean(rows)
     (E / "tracker").mkdir(exist_ok=True)
-    free, trained, check = solvers(), ours(), checks()
+    free, trained, check = solvers(), ours(), [*learned(), *teachers(), *checks()]
     table = [*rows, m, *free, *(r for mean_row, runs in trained for r in (*runs, mean_row)), *check]
     fields = list(dict.fromkeys(k for r in table for k in r))
     with open(E / "tracker/uncond_autog.csv", "w", newline="") as f:
